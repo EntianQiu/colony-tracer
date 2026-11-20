@@ -166,6 +166,8 @@ tbody tr:hover { background:#232832; }
         <option value="rTow">Radius towards opponent (mm)</option>
         <option value="rAway">Radius away from opponent (mm)</option>
         <option value="inhib">Inhibition, towards vs away (%)</option>
+        <option value="pirg">PIRG vs control plates (%)</option>
+        <option value="spacing">Plug spacing (mm)</option>
       </select></label>
       <label>of <select id="gOrg"></select></label>
       <label>as <select id="gMode"><option value="plates">each plate</option><option value="mean">condition mean ± SD</option></select></label>
@@ -179,6 +181,9 @@ tbody tr:hover { background:#232832; }
     <div class="muted">Hours = photo time − inoculation time. Set a time per condition; fill a plate row only if that plate differs. Photo times come from the camera (clock changes handled).</div>
     <table class="inoc"><tbody id="inocBody"></tbody></table>
     <div id="timeStats" class="muted"></div>
+    <h2>Controls for PIRG</h2>
+    <div class="muted">PIRG = (R<sub>control</sub> − R<sub>towards</sub>) / R<sub>control</sub> × 100. R<sub>control</sub> = mean equivalent radius (Ø eq ÷ 2) of colony #1 on the control plates, photographed the same day.</div>
+    <table class="inoc"><tbody id="ctrlBody"></tbody></table>
   </aside>
 </main>
 
@@ -187,7 +192,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.6";                                            // tool version, written into every export
+const VERSION = "1.7";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const STORE_KEY = "colonyTracer.v1";                              // name of the saved-progress slot in the browser
 const MAX_DISPLAY = 2400;                                         // longest side of the on-screen copy (keeps zooming smooth)
@@ -284,6 +289,7 @@ function upgrade(s) {                                             // make older 
   s.scaleType = s.scaleType || "line";                            // default scale method
   s.knownMM = s.knownMM || { line:null, rim: s.plateMM || 90 };   // known lengths per method
   s.inoc = s.inoc || { cond:{}, plate:{} };                       // inoculation times per condition / plate
+  s.controls = s.controls || {};                                  // "condition|organism" → control condition for PIRG
   s.sortMode = s.sortMode || "plate";                             // photo order
   s.seed = s.seed || Math.floor(Math.random() * 1e9);             // fixed seed so "random" order stays the same
   s.sinceBackup = s.sinceBackup || 0;                             // outlines traced since the last backup
@@ -746,11 +752,11 @@ function radii(shape, r, ppm) {                                   // radius towa
   const tw = rayHit(shape.pts, own, d), aw = rayHit(shape.pts, own, { x:-d.x, y:-d.y }); // edge distances both ways (px)
   if (!isFinite(tw) || !isFinite(aw)) return {};                  // outline didn't cross the line
   const k = ppm || 1;                                             // pixels per mm
-  return { rTow: tw / k, rAway: aw / k, inhib: (aw - tw) / aw * 100, opp: opp.org, ray: { own, d, tw, aw } }; // results (+ drawing info)
+  return { rTow: tw / k, rAway: aw / k, inhib: (aw - tw) / aw * 100, spacing: L / k, opp: opp.org, ray: { own, d, tw, aw } }; // results (+ drawing info)
 }
 function combine(ms, metric) {                                    // plate total for one photo + organism
   if (!ms.length) return NaN;                                     // nothing traced
-  if (["rTow", "rAway", "inhib"].includes(metric)) { const v = ms.find(m => Number.isFinite(m[metric])); return v ? v[metric] : NaN; } // radii: from the colony that contains the plug
+  if (["rTow", "rAway", "inhib", "pirg", "spacing"].includes(metric)) { const v = ms.find(m => Number.isFinite(m[metric])); return v ? v[metric] : NaN; } // radii: from the colony that contains the plug
   const A = ms.reduce((a, m) => a + m.area, 0);                   // total area of all colonies
   if (metric === "area") return A;                                // area: add them up
   if (metric === "eqD") return 2 * Math.sqrt(A / Math.PI);        // diameter of one circle with that total area
@@ -760,6 +766,28 @@ function combine(ms, metric) {                                    // plate total
 // ---------- One list of measurements, shared by the table, graph and CSV ----------
 const label = (path, org, i) => `${path.split("/").pop().replace(/\.[^.]+$/, "")} | ${org} #${i}`; // shared label for CSV and ImageJ rows
 function orgIndex(shapes, si) { return shapes.slice(0, si + 1).filter(s => s.org === shapes[si].org).length; } // colony number within its organism
+const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]/g, ""); // "OA M.albus" → "oamalbus"
+function guessControl(cond, org, conds) {                         // likely control: same medium, named after the organism
+  const medium = norm(cond.split(/\s+/)[0]), o = norm(org);       // e.g. "oa" and "malbus"
+  return conds.find(c => c !== cond && norm(c).includes(o) && norm(c).startsWith(medium)) || conds.find(c => c !== cond && norm(c).includes(o)) || ""; // best match
+}
+function controlFor(cond, org, conds) {                           // chosen control condition ("" = none)
+  const k = cond + "|" + org;                                     // key
+  return k in state.controls ? state.controls[k] : guessControl(cond, org, conds); // your choice, else a guess
+}
+function addPirg(rows) {                                          // PIRG = (R_control − R_towards) / R_control × 100
+  const conds = [...new Set(rows.map(r => r.condition))];         // every condition
+  const ctrl = {};                                                // "condition|organism|date" → control radii (colony #1 per photo)
+  for (const r of rows) if (r.org && r.i === 1 && Number.isFinite(r.m.eqD)) (ctrl[r.condition + "|" + r.org + "|" + r.date] ||= []).push(r.m.eqD / 2); // equivalent radius
+  for (const r of rows) {                                         // each colony with a towards radius
+    if (!Number.isFinite(r.m.rTow)) continue;                     // co-culture colonies only
+    const c = controlFor(r.condition, r.org, conds); r.ctrlCond = c; // its control condition
+    const vals = c ? ctrl[c + "|" + r.org + "|" + r.date] || [] : []; // control plates photographed the same day
+    if (!vals.length) continue;                                   // no matching control
+    const Rc = vals.reduce((a, b) => a + b, 0) / vals.length;     // mean control radius
+    r.m = { ...r.m, rCtrl: Rc, ctrlN: vals.length, pirg: (Rc - r.m.rTow) / Rc * 100 }; // PIRG
+  }
+}
 function buildRows() {                                            // every traced colony (and flagged photos) as plain objects
   const entries = Object.entries(state.imgs).filter(([, r]) => r.meta).sort((a, b) => a[0].localeCompare(b[0])); // known photos
   const first = {};                                               // earliest date per plate (for day numbers)
@@ -785,6 +813,7 @@ function buildRows() {                                            // every trace
       rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
     });
   }
+  addPirg(rows);                                                  // standard inhibition vs control plates
   return rows;                                                    // done
 }
 
@@ -1059,7 +1088,7 @@ const COLS = [                                                    // table colum
   ["date", "Date", r => r.date], ["hours", "Hours", r => r.hours, 1], ["org", "Organism", r => r.org], ["i", "#", r => r.i],
   ["area", "Area mm²", r => r.m.area, 2], ["eqD", "Ø eq mm", r => r.m.eqD, 2], ["maxF", "Feret max", r => r.m.maxF, 2],
   ["minF", "Feret min", r => r.m.minF, 2], ["circ", "Circ.", r => r.m.circ, 3], ["solidity", "Solidity", r => r.m.solidity, 3],
-  ["rTow", "Towards mm", r => r.m.rTow, 2], ["rAway", "Away mm", r => r.m.rAway, 2], ["inhib", "Inhib. %", r => r.m.inhib, 1],
+  ["rTow", "Towards mm", r => r.m.rTow, 2], ["rAway", "Away mm", r => r.m.rAway, 2], ["inhib", "Inhib. %", r => r.m.inhib, 1], ["pirg", "PIRG %", r => r.m.pirg, 1], ["spacing", "Plug gap mm", r => r.m.spacing, 2],
   ["nCol", "Colonies", r => r.nCol], ["totA", "Plate total mm²", r => r.tot.area, 2], ["totD", "Ø eq of total", r => r.tot.eqD, 2],
   ["n", "Pts", r => r.n], ["scaleType", "Scale", r => r.scaleType + (r.carried ? "*" : "")],
   ["flags", "Flags", r => [r.fog ? "foggy" : "", r.nm ? "not measurable" : "", r.edited ? "edited" : "", r.note].filter(Boolean).join("; ")],
@@ -1110,7 +1139,16 @@ function niceTicks(lo, hi, n) {                                   // round-numbe
   return out;                                                     // done
 }
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); // safe text for SVG
+function buildCtrlTable() {                                       // one row per co-culture condition + organism
+  const rows = buildRows(), conds = [...new Set(rows.map(r => r.condition))].sort(); // data and conditions
+  const pairs = [...new Set(rows.filter(r => Number.isFinite(r.m.rTow)).map(r => r.condition + "|" + r.org))].sort(); // co-culture pairs
+  $("ctrlBody").innerHTML = pairs.map(k => { const [c, o] = k.split("|"), cur = controlFor(c, o, conds); // current choice
+    return `<tr><td>${esc(c)} · ${esc(o)}</td><td><select data-ctrl="${esc(k)}"><option value="">(none)</option>${conds.filter(x => x !== c).map(x => `<option${x === cur ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></td></tr>`; }).join("")
+    || `<tr><td class="muted">Appears once a co-culture photo has both plugs marked and a colony traced.</td></tr>`; // empty state
+}
+$("ctrlBody").addEventListener("change", e => { const k = e.target.dataset.ctrl; if (!k) return; state.controls[k] = e.target.value; save(); renderGraph(); }); // choice changed
 function renderGraph() {                                          // draw the growth chart
+  buildCtrlTable();                                               // keep the controls panel current
   const box = $("graphBox"), W = box.clientWidth, H = box.clientHeight; // available space
   if (!W || !H) return;                                           // not visible yet
   const metric = $("gMetric").value, org = $("gOrg").value, meanMode = $("gMode").value === "mean"; // chosen options
@@ -1119,7 +1157,7 @@ function renderGraph() {                                          // draw the gr
   const xOf = r => useHours ? r.hours : r.day;                    // x value: hours, or days if hours missing
   const missing = rows.filter(r => !Number.isFinite(r.hours)).length; // rows without hours
   $("gNote").innerHTML = !rows.length || useHours ? "" : `<span class="warn">${missing} point(s) have no inoculation time — plotting days since first photo instead.</span>`; // explain fallback
-  const totalWord = metric === "area" ? "added together" : metric === "eqD" ? "Ø of one circle with the combined area" : "area-weighted mean"; // how plate totals are made
+  const totalWord = metric === "area" ? "added together" : metric === "eqD" ? "Ø of one circle with the combined area" : ["rTow", "rAway", "inhib", "pirg", "spacing"].includes(metric) ? "taken from the colony that contains its plug" : "area-weighted mean"; // how plate totals are made
   $("gHelp").innerHTML = `Filled dots = plate value (several colonies: ${totalWord}) · hollow dots = individual colonies, coloured by colony # · hover for details · click a point to open the photo · click a legend entry to hide/show`; // help line
   const photos = {};                                              // photo → its colonies of this organism
   for (const r of rows) (photos[r.path] ||= []).push(r);          // group
@@ -1152,7 +1190,7 @@ function renderGraph() {                                          // draw the gr
   const xMin = Math.min(0, ...(xs.length ? xs : [0]));            // start at 0 unless negative
   const sx = x => m.l + (x - xMin) / ((xMax - xMin) || 1) * (W - m.l - m.r); // x → pixels
   const sy = y => H - m.b - y / ((yMax * 1.08) || 1) * (H - m.t - m.b);      // y → pixels
-  const names = { eqD:"Equivalent diameter (mm)", area:"Area (mm²)", maxF:"Max Feret diameter (mm)", minF:"Min Feret diameter (mm)", circ:"Circularity", solidity:"Solidity", rTow:"Radius towards opponent (mm)", rAway:"Radius away from opponent (mm)", inhib:"Inhibition, towards vs away (%)" }; // axis titles
+  const names = { eqD:"Equivalent diameter (mm)", area:"Area (mm²)", maxF:"Max Feret diameter (mm)", minF:"Min Feret diameter (mm)", circ:"Circularity", solidity:"Solidity", rTow:"Radius towards opponent (mm)", rAway:"Radius away from opponent (mm)", inhib:"Inhibition, towards vs away (%)", pirg:"PIRG vs control plates (%)", spacing:"Plug spacing (mm)" }; // axis titles
   const u = useHours ? "h" : "d";                                 // x unit
   let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,sans-serif" font-size="12">`; // start
   for (const t of niceTicks(0, yMax * 1.08, 6)) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(t)}" y2="${sy(t)}" stroke="#2e323b"/><text x="${m.l - 8}" y="${sy(t) + 4}" text-anchor="end" fill="#9aa1ad">${t}</text>`; // y grid + labels
@@ -1255,9 +1293,9 @@ const today = () => new Date().toISOString().slice(0, 10);         // date stamp
 const csvCell = v => { const s = v === undefined || v === null || (typeof v === "number" && !Number.isFinite(v)) ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }; // quote where needed
 $("btnCSV").onclick = () => {                                     // build the results spreadsheet
   const n = (v, d = 4) => Number.isFinite(v) ? v.toFixed(d) : ""; // number formatting
-  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","traced_at","edited_at","note","tool_version"]; // column names
+  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","traced_at","edited_at","note","tool_version"]; // column names
   const rows = [head].concat(buildRows().map(r => [r.label, r.path, r.condition, r.plate, r.date, r.day, r.photoTime, r.timeSource, r.inoculated, n(r.hours, 2), r.org, r.i, r.nCol || "",
-    n(r.tot.area), n(r.tot.eqD), r.n, n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), r.aligned || "",
+    n(r.tot.area), n(r.tot.eqD), r.n, n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
     r.scaleType, n(r.scalePx, 2), r.scaleMM, n(r.ppm), r.carried ? "yes" : "", r.fog ? "yes" : "", r.nm ? "yes" : "", r.traced, r.edited, r.note, VERSION])); // one row per colony
   download(`colony_measurements_${today()}.csv`, rows.map(r => r.map(csvCell).join(",")).join("\n"), "text/csv"); // save it
 };
