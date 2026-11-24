@@ -88,6 +88,7 @@ tbody tr:hover { background:#232832; }
   <button id="btnPrev">◀</button>
   <button id="btnNext">▶</button>
   <button id="btnTodo">Next untraced ⏭</button>
+  <select id="jump" title="Jump to a photo"><option>Jump to photo…</option></select>
   <div class="sep"></div>
   <button id="btnCSV" class="primary">Export CSV</button>
   <button id="btnIJ">ImageJ macro</button>
@@ -118,6 +119,9 @@ tbody tr:hover { background:#232832; }
     <label><input type="checkbox" id="ghostChk"> Show previous day's trace (can bias you) <kbd>G</kbd></label>
     <label><input type="checkbox" id="keepZoomChk"> Keep zoom when changing photo</label>
     <label><input type="checkbox" id="alignChk"> Align photos of the same plate <kbd>A</kbd></label>
+    <label>Overlays <select id="ovSel"><option value="full">full</option><option value="line">thin lines only</option><option value="off">hidden</option></select> <kbd>H</kbd></label>
+    <label>Tracing <select id="drawSel"><option value="click">click points</option><option value="free">freehand (drag)</option></select> <kbd>T</kbd></label>
+    <label class="muted">Freehand: one point every <input type="number" id="spacingMM" step="0.05" min="0.05" style="width:64px"> mm · hold <kbd>Space</kbd> to pan</label>
     <h3>Landmarks</h3>
     <div class="muted">Click the lid dot and/or plug centres. Two shared landmarks line photos up; plugs of two organisms give the towards/away radii.</div>
     <div><button id="lmDot">Lid dot <kbd>D</kbd></button> <button id="lmPlug">Plug of current organism <kbd>P</kbd></button></div>
@@ -128,17 +132,23 @@ tbody tr:hover { background:#232832; }
     <h3>Flags</h3>
     <label><input type="checkbox" id="fogChk"> Foggy photo <kbd>F</kbd></label>
     <label><input type="checkbox" id="nmChk"> No measurable colony <kbd>N</kbd></label>
+    <label><input type="checkbox" id="mergedChk"> Colonies touching / merged from here on <kbd>M</kbd></label>
+    <label>Edge clarity <select id="qualSel"><option value="">not rated</option><option value="1">1 · poor</option><option value="2">2 · fair</option><option value="3">3 · clear</option></select> <kbd>Q</kbd></label>
     <label><input type="checkbox" id="blindChk"> Blind mode: hide plate, condition and date <kbd>B</kbd></label>
     <textarea id="note" placeholder="Note for this photo (optional)"></textarea>
     <h3>Figure</h3>
-    <div><button id="btnStrip">Time-lapse strip of this plate</button> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
+    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse video</button> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
     <div class="muted">Uses the area you're zoomed to. Turn on alignment first for a steady plate.</div>
     <h3>Housekeeping</h3>
     <div><button id="clearScales">Clear all scales</button> <button id="startFresh">Start fresh…</button></div>
+    <h3>Reliability</h3>
+    <label>Tracing set <select id="setSel"><option value="main">Main</option><option value="repeat">Repeat (blind re-trace sample)</option></select></label>
+    <div class="muted">The repeat set is stored separately and shows one random photo per condition × day, blind and shuffled. Re-trace those; compare the two CSVs by path + organism + colony #.</div>
     <div id="keys">
       <b>Scale:</b> line = click its two ends; rim = click 3 points round it. Drag the round handles to adjust; <kbd>R</kbd> to start again.<br>
       <b>Trace:</b> click round the colony edge (include the plug), then <kbd>Enter</kbd> or double-click.<br>
       <b>Landmarks:</b> <kbd>D</kbd> then click the lid dot; <kbd>P</kbd> then click the plug centre (uses the current organism). Drag to adjust, <kbd>⌥</kbd>-click to delete.<br>
+      <b>Freehand:</b> <kbd>T</kbd> switches to drag-to-trace; release to close. Points are placed at a fixed spacing in mm, so detail doesn't depend on effort.<br>
       <b>Edit an outline:</b> drag its square corners; drag a small dot between corners to add one; <kbd>⌥ Option</kbd>-click a corner to delete it. <kbd>Z</kbd> undoes the last edit.<br>
       <kbd>Z</kbd>/<kbd>⌫</kbd> undo · <kbd>Esc</kbd> cancel · <kbd>1</kbd>–<kbd>9</kbd> organism · <kbd>Enter</kbd> (nothing open) = next photo · <kbd>←</kbd><kbd>→</kbd> · <kbd>U</kbd> next untraced · <kbd>C</kbd> contrast · scroll = zoom · drag = pan · <kbd>0</kbd> fit view<br>
       Progress saves in this browser for <i>this file</i>. Keep using the same file, and click <b>Backup</b> at the end of each session.
@@ -171,6 +181,10 @@ tbody tr:hover { background:#232832; }
       </select></label>
       <label>of <select id="gOrg"></select></label>
       <label>as <select id="gMode"><option value="plates">each plate</option><option value="mean">condition mean ± SD</option></select></label>
+      <label><input type="checkbox" id="gNoFog"> drop foggy</label>
+      <label><input type="checkbox" id="gNoNM"> drop not measurable</label>
+      <label><input type="checkbox" id="gNoMerge"> drop after merge</label>
+      <label>clarity <select id="gMinQ"><option value="0">any</option><option value="2">≥ 2</option><option value="3">3 only</option></select></label>
       <span id="gNote" class="muted"></span>
     </div>
     <div id="graphBox"></div>
@@ -192,9 +206,11 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.8";                                            // tool version, written into every export
+const VERSION = "1.9";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
-const STORE_KEY = "colonyTracer.v1";                              // name of the saved-progress slot in the browser
+const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
+let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
+let STORE_KEY = traceSet === "repeat" ? "colonyTracer.v1.repeat" : "colonyTracer.v1";                              // name of the saved-progress slot in the browser
 const MAX_DISPLAY = 2400;                                         // longest side of the on-screen copy (keeps zooming smooth)
 const DEFAULT_ORGS = [{ name:"M. albus", colour:"#5bc0be" }, { name:"V. dahliae", colour:"#ef6f6c" }, { name:"Other", colour:"#c38fff" }]; // starting organism list
 const EXTRA_ORG_COLOURS = ["#f4a261", "#90be6d", "#f9c74f", "#4d96ff", "#ff6bd6", "#43aa8b", "#e76f51", "#b5838d"]; // colours for organisms you add
@@ -294,6 +310,9 @@ function upgrade(s) {                                             // make older 
   s.seed = s.seed || Math.floor(Math.random() * 1e9);             // fixed seed so "random" order stays the same
   s.sinceBackup = s.sinceBackup || 0;                             // outlines traced since the last backup
   s.orgs = s.orgs || DEFAULT_ORGS.map(o => ({ ...o }));           // organism names and colours
+  s.overlay = s.overlay || "full";                                // outline display: full / line / off
+  s.drawMode = s.drawMode || "click";                             // tracing by clicks or freehand
+  s.spacingMM = s.spacingMM || 0.5;                               // freehand: one point every this many mm
   for (const r of Object.values(s.imgs)) {                        // each photo record
     r.shapes = r.shapes || [];                                    // make sure the outline list exists
     if (r.rim && !r.scale) r.scale = { type:"rim", cx:r.rim.cx, cy:r.rim.cy, r:r.rim.r, px:2 * r.rim.r, mm:s.knownMM.rim, carried:!!r.rim.carried }; // v1.0 rim → scale
@@ -428,7 +447,13 @@ function orderFiles() {                                           // sort the ph
   const C = o => o.meta.condition, P = o => o.meta.plate, D = o => o.meta.iso; // the keys
   const m = state.sortMode;                                       // chosen order
   const cmp = m === "date" ? by(D, C, P) : m === "condDate" ? by(C, D, P) : m === "random" ? (a, b) => hash(a.path) - hash(b.path) : by(C, P, D); // pick a comparison
-  files = [...allFiles].sort(cmp);                                // sorted copy
+  let pool = allFiles;                                            // photos to show
+  if (traceSet === "repeat") {                                    // one random photo per condition × day
+    const pick = {};                                              // cell → chosen photo
+    for (const o of allFiles) { const k = o.meta.condition + "|" + o.meta.iso; if (!pick[k] || hash(o.path + "#rep") < hash(pick[k].path + "#rep")) pick[k] = o; } // lowest hash wins
+    pool = Object.values(pick);                                   // the sample
+  }
+  files = [...pool].sort(cmp);                                    // sorted copy
 }
 $("sortMode").addEventListener("change", e => {                   // order changed
   state.sortMode = e.target.value; save(); $("sortMode").blur();  // remember it
@@ -571,6 +596,8 @@ function restoreSnap(r, json) {                                   // put a snaps
 }
 
 let down = null;                                                  // where a press started (for drag vs click)
+let spaceHeld = false;                                            // Space held = pan in freehand mode
+document.addEventListener("keyup", e => { if (e.key === " ") spaceHeld = false; }); // released
 stage.addEventListener("pointerdown", e => {                      // mouse/trackpad pressed
   if (!disp || e.button !== 0) return;                            // left button only
   const rect = stage.getBoundingClientRect();                     // stage position
@@ -583,6 +610,10 @@ stage.addEventListener("pointerdown", e => {                      // mouse/track
     if (s.pts.length > 3) { snapshot(); s.pts.splice(hit.i, 1); s.edited = new Date().toISOString(); touch(rec(files[idx].path)); save(); renderOverlay(); updatePanel(); refreshViews(); } // remove it
     return;                                                       // done
   }
+  if (!hit && state.drawMode === "free" && mode === "trace" && !lmMode && !spaceHeld) { // start a freehand outline
+    cur = [toImg(e.clientX - rect.left, e.clientY - rect.top)]; down = { free:true }; // first point
+    stage.setPointerCapture(e.pointerId); renderOverlay(); return; // keep drawing
+  }
   if (hit && hit.kind !== "scale") snapshot();                    // remember outlines before editing
   down = { x:e.clientX, y:e.clientY, tx:view.tx, ty:view.ty, drag:false, hit }; // remember start
   stage.setPointerCapture(e.pointerId);                           // keep receiving moves while held
@@ -590,6 +621,12 @@ stage.addEventListener("pointerdown", e => {                      // mouse/track
 stage.addEventListener("pointermove", e => {                      // pointer moved
   const rect = stage.getBoundingClientRect();                     // stage position
   mouse = { x:e.clientX - rect.left, y:e.clientY - rect.top };    // cursor within the stage
+  if (down && down.free) {                                        // freehand drawing
+    const p = toImg(mouse.x, mouse.y), last = cur[cur.length - 1], ppm = ppmOf(rec(files[idx].path)); // new point, last point, scale
+    const step = ppm ? state.spacingMM * ppm : 4 / view.s;         // fixed spacing in mm (or 4 screen px without a scale)
+    if (Math.hypot(p.x - last.x, p.y - last.y) >= step) cur.push(p); // add a point once far enough
+    renderOverlay(); return;                                      // redraw
+  }
   if (down && down.hit) {                                         // dragging a handle
     down.drag = true;                                             // mark as drag
     const p = toImg(mouse.x, mouse.y), h = down.hit;              // where to, and what
@@ -616,6 +653,7 @@ stage.addEventListener("pointermove", e => {                      // pointer mov
 stage.addEventListener("pointerup", e => {                        // button released
   if (!down) return;                                              // no press recorded
   const d = down; down = null;                                    // finish the press
+  if (d.free) { if (cur.length >= 3) closeShape("free"); else { cur = []; renderOverlay(); } return; } // finish a freehand outline
   if (d.hit) {                                                    // was a handle press
     if (!d.drag) { if (d.hit.kind !== "scale") undo.pop(); return; } // a click without moving does nothing
     const r = rec(files[idx].path);                               // current record
@@ -677,11 +715,11 @@ function circleFrom3(a, b, c) {                                   // circle thro
   const cy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d; // centre y
   return { cx, cy, r: Math.hypot(a.x - cx, a.y - cy) };           // centre and radius
 }
-function closeShape() {                                           // finish the current outline
+function closeShape(method = "click") {                           // finish the current outline
   if (cur.length < 3) return false;                               // need at least a triangle
   const r = rec(files[idx].path);                                 // current record
   snapshot();                                                     // so Z can remove it again
-  r.shapes.push({ org: $("orgSel").value, traced: new Date().toISOString(), pts: cur.map(p => ({ x:+p.x.toFixed(1), y:+p.y.toFixed(1) })) }); // save outline + timestamp
+  r.shapes.push({ org: $("orgSel").value, method, traced: new Date().toISOString(), pts: cur.map(p => ({ x:+p.x.toFixed(1), y:+p.y.toFixed(1) })) }); // save outline + timestamp
   r.nm = false; touch(r); state.sinceBackup++;                    // measurable; count towards the backup reminder
   cur = []; save(); renderOverlay(); updatePanel(); refreshViews(); // clear and redraw
   return true;                                                    // closed successfully
@@ -788,7 +826,13 @@ function addPirg(rows) {                                          // PIRG = (R_c
     r.m = { ...r.m, rCtrl: Rc, ctrlN: vals.length, pirg: (Rc - r.m.rTow) / Rc * 100 }; // PIRG
   }
 }
+function mergeTimes() {                                           // plate → time of the earliest photo marked merged
+  const out = {};                                                 // results
+  for (const r of Object.values(state.imgs)) if (r.merged && r.meta) { const d = photoTime(r).d; if (!d) continue; const k = r.meta.condition + "|" + r.meta.plate; if (out[k] === undefined || d.getTime() < out[k]) out[k] = d.getTime(); } // earliest
+  return out;                                                     // done
+}
 function buildRows() {                                            // every traced colony (and flagged photos) as plain objects
+  const mt = mergeTimes();                                        // merge times per plate
   const entries = Object.entries(state.imgs).filter(([, r]) => r.meta).sort((a, b) => a[0].localeCompare(b[0])); // known photos
   const first = {};                                               // earliest date per plate (for day numbers)
   entries.forEach(([, r]) => { const key = r.meta.condition + "|" + r.meta.plate; if (r.meta.iso && (!first[key] || r.meta.iso < first[key])) first[key] = r.meta.iso; }); // find it
@@ -802,6 +846,8 @@ function buildRows() {                                            // every trace
       photoTime: pt.d ? pt.d.toISOString() : "", timeSource: pt.src, inoculated: inocText(r), hours: hoursOf(r), // time fields
       scaleType: sc.type || "", scalePx: sc.px, scaleMM: sc.mm, ppm, carried: !!sc.carried, // scale fields
       fog: !!r.fog, nm: !!r.nm, note: r.note || "",               // flags
+      merged: !!r.merged, quality: r.quality || 0,                 // merge flag and edge clarity
+      afterMerge: mt[key] !== undefined && !!pt.d && pt.d.getTime() >= mt[key], // on or after the first merged photo of this plate
     };
     if (!r.shapes.length) { if (r.nm || r.fog || r.note || r.scale || (r.marks && r.marks.length)) rows.push({ ...base, aligned: transformFor(r) ? "yes" : "", org:"", i:"", n:"", m:{}, nCol:0, tot:{}, traced:"", edited:"", label:"" }); continue; } // flagged but untraced
     const ms = r.shapes.map(s => ({ ...measure(s.pts, ppm), ...radii(s, r, ppm) })); // measurements of every outline
@@ -810,7 +856,7 @@ function buildRows() {                                            // every trace
       const same = ms.filter((_, j) => r.shapes[j].org === s.org); // colonies of the same organism on this photo
       const tot = { area: combine(same, "area"), eqD: combine(same, "eqD") }; // plate totals
       const i = orgIndex(r.shapes, si);                           // colony number within organism
-      rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
+      rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, method:s.method || "click", density: ms[si].perim > 0 ? s.pts.length / ms[si].perim : NaN, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
     });
   }
   addPirg(rows);                                                  // standard inhibition vs control plates
@@ -846,13 +892,13 @@ function renderImage() {                                          // draw the ph
   if (align) { imgCtx.translate(align.R.x, align.R.y); imgCtx.rotate(align.theta); imgCtx.scale(align.k, align.k); imgCtx.translate(-align.A.x, -align.A.y); } // line up with the reference photo
   imgCtx.drawImage(disp, 0, 0, natW, natH); imgCtx.restore();     // draw the photo
 }
-function drawPoly(pts, colour, fill, dashed, closed) {            // draw one outline
+function drawPoly(pts, colour, fill, dashed, closed, w = 2) {            // draw one outline
   if (!pts.length) return;                                        // nothing to draw
   ovCtx.beginPath();                                              // start a path
   pts.forEach((p, i) => { const s = toScr(p); i ? ovCtx.lineTo(s.x, s.y) : ovCtx.moveTo(s.x, s.y); }); // trace the points
   if (closed) ovCtx.closePath();                                  // join the ends
   ovCtx.setLineDash(dashed ? [6, 5] : []);                        // dashed for the ghost
-  ovCtx.strokeStyle = colour; ovCtx.lineWidth = 2; ovCtx.stroke(); // outline
+  ovCtx.strokeStyle = colour; ovCtx.lineWidth = w; ovCtx.stroke(); // outline
   if (fill) { ovCtx.fillStyle = colour + "33"; ovCtx.fill(); }    // light fill
   ovCtx.setLineDash([]);                                          // reset dashes
 }
@@ -889,22 +935,24 @@ function renderOverlay() {                                        // draw scale,
   ovCtx.clearRect(0, 0, W, H);                                    // wipe
   if (!disp || idx < 0) return;                                   // nothing loaded
   const r = rec(files[idx].path);                                 // current record
-  if (r.scale && mode !== "scale") drawScale(r.scale);            // show the scale reference
-  if (state.showGhost) ghostShapes().forEach(s => drawPoly(s.pts, "#ffffff", false, true, true)); // last day's outline (if switched on)
-  r.shapes.forEach(s => { const c = orgColour(s.org); drawPoly(s.pts, c, true, false, true); drawHandles(s.pts, c); }); // saved outlines + handles
-  r.shapes.forEach((s, si) => {                                   // colony number labels
+  const ov = state.overlay;                                       // full / line / off
+  if (r.scale && mode !== "scale" && ov !== "off") drawScale(r.scale); // show the scale reference
+  if (state.showGhost && ov !== "off") ghostShapes().forEach(s => drawPoly(s.pts, "#ffffff", false, true, true)); // last day's outline (if switched on)
+  if (ov === "full") r.shapes.forEach(s => { const c = orgColour(s.org); drawPoly(s.pts, c, true, false, true); drawHandles(s.pts, c); }); // saved outlines + handles
+  if (ov === "line") r.shapes.forEach(s => drawPoly(s.pts, orgColour(s.org) + "aa", false, false, true, 1)); // thin, unfilled
+  if (ov === "full") r.shapes.forEach((s, si) => {                                   // colony number labels
     const n = r.shapes.filter(t => t.org === s.org).length; if (n < 2) return; // only when there are several
     const top = s.pts.reduce((a, p) => p.y < a.y ? p : a), t = toScr(top); // top-most point
     ovCtx.fillStyle = orgColour(s.org); ovCtx.font = "bold 13px -apple-system, sans-serif"; ovCtx.fillText(`#${orgIndex(r.shapes, si)}`, t.x - 8, t.y - 8); // label
   });
-  for (const m of r.marks || []) {                                // landmarks
+  for (const m of ov === "off" ? [] : r.marks || []) {           // landmarks
     const s = toScr(m), c = m.type === "dot" ? "#ffffff" : orgColour(m.org); // where, colour
     ovCtx.strokeStyle = c; ovCtx.lineWidth = 2; ovCtx.beginPath();  // style
     if (m.type === "dot") ovCtx.arc(s.x, s.y, 8, 0, Math.PI * 2); else { ovCtx.moveTo(s.x - 9, s.y); ovCtx.lineTo(s.x + 9, s.y); ovCtx.moveTo(s.x, s.y - 9); ovCtx.lineTo(s.x, s.y + 9); } // ring for the dot, cross for a plug
     ovCtx.stroke(); ovCtx.fillStyle = c; ovCtx.font = "11px -apple-system, sans-serif"; ovCtx.fillText(m.type === "dot" ? "dot" : "plug", s.x + 10, s.y + 14); // label
   }
   const ppmNow = ppmOf(r);                                        // scale for the radius labels
-  for (const sh of r.shapes) {                                    // towards / away rays
+  for (const sh of ov === "full" ? r.shapes : []) {              // towards / away rays
     const rr = radii(sh, r, ppmNow); if (!rr.ray) continue;       // only where measurable
     const { own, d, tw, aw } = rr.ray, o = toScr(own);            // geometry
     const t = toScr({ x:own.x + d.x * tw, y:own.y + d.y * tw }), a = toScr({ x:own.x - d.x * aw, y:own.y - d.y * aw }); // edge points
@@ -931,6 +979,7 @@ function renderOverlay() {                                        // draw scale,
               : `<b>Set scale:</b> click 3 points spread round the plate rim (${scalePts.length}/3)`)
     : cur.length ? `Tracing ${$("orgSel").value}: ${cur.length} points — <b>Enter</b> to close`
     : r.scale && r.scale.carried ? `Scale carried from last photo (amber). Drag its round handles if it's off.`
+    : state.drawMode === "free" ? `Drag round a colony edge to trace it (release to close; hold <b>Space</b> to pan). <b>Enter</b> = next photo.`
     : `Click round a colony edge to trace it. Drag corners to adjust. <b>Enter</b> = next photo.`;
 }
 
@@ -947,8 +996,9 @@ function updatePanel() {                                          // refresh the
   const ms = r.shapes.map(s => ({ ...measure(s.pts, ppm), ...radii(s, r, ppm) })); // every outline's measurements
   let html = r.shapes.map((s, i) => {                             // one box per traced colony
     const m = ms[i], opts = orgNames().map(k => `<option${k === s.org ? " selected" : ""}>${esc(k)}</option>`).join(""); // organism choices
-    return `<div class="shape" style="border-color:${orgColour(s.org)}"><button data-del="${i}" title="Delete this outline">×</button>` +
-      `<select data-org="${i}">${opts}</select> #${orgIndex(r.shapes, i)} · ${s.pts.length} pts${s.edited ? " · edited" : ""}<br>` +
+    const canUp = r.shapes.slice(0, i).some(t => t.org === s.org);  // an earlier colony of the same organism exists?
+    return `<div class="shape" style="border-color:${orgColour(s.org)}"><button data-del="${i}" title="Delete this outline">×</button>` + (canUp ? `<button data-up="${i}" title="Move up: swap numbers with the colony before it">▲ swap</button>` : "") +
+      `<select data-org="${i}">${opts}</select> #${orgIndex(r.shapes, i)} · ${s.pts.length} pts${s.method === "free" ? " (freehand)" : ""}${s.edited ? " · edited" : ""}<br>` +
       `Area ${fmt(m.area)} ${u}² · Ø<sub>eq</sub> ${fmt(m.eqD)} ${u}<br>Feret ${fmt(m.maxF)}/${fmt(m.minF)} ${u} · circ ${fmt(m.circ)} · solidity ${fmt(m.solidity)}` +
       (Number.isFinite(m.rTow) ? `<br>Towards ${esc(m.opp)}: ${fmt(m.rTow)} ${u} · away: ${fmt(m.rAway)} ${u} · inhibition ${fmt(m.inhib, 1)}%` : "") + `</div>`;
   }).join("");
@@ -968,10 +1018,21 @@ function updatePanel() {                                          // refresh the
     (Number.isFinite(h) ? `<b>${h.toFixed(1)} h</b> after inoculation` : `<span class="warn">Set inoculation time in the Graph tab</span>`);
   $("manualTime").value = r.manualTime || "";                     // manual override box
   $("fogChk").checked = r.fog; $("nmChk").checked = r.nm; $("note").value = r.note || ""; // flags and note
+  $("mergedChk").checked = !!r.merged; $("qualSel").value = r.quality ? String(r.quality) : ""; // merge flag, clarity
+  const mt = mergeTimes()[r.meta.condition + "|" + r.meta.plate], pt0 = photoTime(r).d; // earliest merge on this plate
+  $("mergedChk").parentElement.title = !r.merged && mt !== undefined && pt0 && pt0.getTime() >= mt ? "An earlier photo of this plate is marked merged, so this one counts as after-merge too." : ""; // explain inherited state
   const done = files.filter(f => isDone(f.path)).length;          // count finished photos
-  $("progress").innerHTML = `v${VERSION} · ${done} / ${files.length} done` + (state.sinceBackup >= 20 ? ` · <span class="warn">${state.sinceBackup} outlines since last Backup</span>` : ""); // progress + backup nudge
+  buildJump();                                                    // keep the jump menu current
+  $("progress").innerHTML = `v${VERSION}${traceSet === "repeat" ? ' · <span class="warn">REPEAT SET</span>' : ""} · ${done} / ${files.length} done` + (state.sinceBackup >= 20 ? ` · <span class="warn">${state.sinceBackup} outlines since last Backup</span>` : ""); // progress + backup nudge
 }
-$("shapes").addEventListener("click", e => {                      // delete button on a colony
+$("shapes").addEventListener("click", e => {                      // delete / reorder buttons on a colony
+  const up = e.target.dataset.up;                                 // ▲ swap button?
+  if (up !== undefined) {                                         // swap with the previous colony of the same organism
+    const r = rec(files[idx].path), i = +up, org = r.shapes[i].org; // this outline
+    let j = i - 1; while (j >= 0 && r.shapes[j].org !== org) j--;  // the one before it
+    if (j < 0) return;                                            // nothing to swap with
+    snapshot(); [r.shapes[i], r.shapes[j]] = [r.shapes[j], r.shapes[i]]; touch(r); save(); renderOverlay(); updatePanel(); refreshViews(); return; // swap
+  }
   const i = e.target.dataset.del; if (i === undefined) return;    // only the × buttons
   const r = rec(files[idx].path); snapshot(); r.shapes.splice(+i, 1); touch(r); save(); renderOverlay(); updatePanel(); refreshViews(); // remove and redraw
 });
@@ -981,6 +1042,29 @@ $("shapes").addEventListener("change", e => {                     // organism ch
   e.target.blur(); save(); renderOverlay(); updatePanel(); refreshViews(); // redraw
 });
 $("fogChk").addEventListener("change", e => { const r = rec(files[idx].path); r.fog = e.target.checked; touch(r); save(); }); // foggy flag
+$("mergedChk").addEventListener("change", e => { const r = rec(files[idx].path); r.merged = e.target.checked; touch(r); save(); updatePanel(); refreshViews(); }); // merge flag
+$("qualSel").addEventListener("change", e => { const r = rec(files[idx].path); r.quality = +e.target.value || 0; touch(r); save(); e.target.blur(); refreshViews(); }); // edge clarity
+$("ovSel").addEventListener("change", e => { state.overlay = e.target.value; save(); e.target.blur(); renderOverlay(); }); // overlay display
+$("drawSel").addEventListener("change", e => { state.drawMode = e.target.value; save(); e.target.blur(); renderOverlay(); }); // tracing method
+$("spacingMM").addEventListener("change", e => { const v = +e.target.value; if (v > 0) { state.spacingMM = v; save(); } }); // freehand spacing
+let jumpKey = "";                                                 // last state the jump menu was built for
+function buildJump() {                                            // photos grouped by condition, plate → date
+  if (!files.length) return;                                      // nothing loaded
+  const key = [files.length, state.blind, state.sortMode, files.filter(f => isDone(f.path)).length].join("|"); // what the menu depends on
+  if (key !== jumpKey) {                                          // rebuild only when needed
+    jumpKey = key;                                                // remember
+    if (state.blind) $("jump").innerHTML = files.map((f, i) => `<option value="${i}">Photo ${i + 1}${isDone(f.path) ? " ✓" : ""}</option>`).join(""); // no identifying details
+    else {
+      const groups = {};                                          // condition → photo indices
+      files.forEach((f, i) => (groups[f.meta.condition] ||= []).push(i)); // group them
+      $("jump").innerHTML = Object.keys(groups).sort().map(c => `<optgroup label="${esc(c)}">` + groups[c]
+        .sort((a, b) => files[a].meta.plate.localeCompare(files[b].meta.plate) || files[a].meta.iso.localeCompare(files[b].meta.iso)) // plate, then date
+        .map(i => { const f = files[i], q = state.imgs[f.path] || {}; return `<option value="${i}">plate ${esc(f.meta.plate)} · ${f.meta.iso.slice(5) || "?"}${isDone(f.path) ? " ✓" : ""}${q.fog ? " · foggy" : ""}</option>`; }).join("") + `</optgroup>`).join(""); // options
+    }
+  }
+  $("jump").value = String(idx);                                  // show where we are
+}
+$("jump").addEventListener("change", e => { const i = +e.target.value; e.target.blur(); if (Number.isFinite(i)) go(i - idx); }); // jump
 $("nmChk").addEventListener("change", e => { const r = rec(files[idx].path); r.nm = e.target.checked; touch(r); save(); updatePanel(); }); // unmeasurable flag
 $("blindChk").addEventListener("change", e => { state.blind = e.target.checked; save(); updatePanel(); }); // blind mode
 $("ghostChk").addEventListener("change", e => { state.showGhost = e.target.checked; save(); renderOverlay(); }); // previous-trace switch
@@ -1066,6 +1150,72 @@ $("btnStrip").onclick = async () => {                             // build a tim
   download(`timelapse_${o.meta.condition.replace(/[^\w.-]+/g, "_")}_plate${o.meta.plate}.png`, blob, "image/png"); // save it
 };
 
+async function switchSet(name) {                                  // open the main or repeat tracing set
+  if (name === traceSet) return;                                  // already there
+  if (cur.length && !(await uiConfirm("Discard the unfinished outline?"))) { $("setSel").value = traceSet; return; } // unfinished work
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} // save the set we're leaving
+  const from = state;                                             // keep it for copying settings
+  traceSet = name; STORE_KEY = name === "repeat" ? "colonyTracer.v1.repeat" : "colonyTracer.v1"; // switch slot
+  try { localStorage.setItem(SET_KEY, name); } catch (e) {}       // remember the choice
+  state = loadState();                                            // load that set
+  if (name === "repeat" && !state.inited) {                       // first time: copy settings, scales and landmarks, not outlines
+    for (const k of ["scaleType", "knownMM", "inoc", "controls", "orgs", "spacingMM", "drawMode", "keepZoom"]) state[k] = JSON.parse(JSON.stringify(from[k] ?? null)) ?? state[k]; // settings
+    for (const [path, r] of Object.entries(from.imgs)) state.imgs[path] = { shapes:[], fog:false, nm:false, note:"", meta:r.meta, scale:r.scale && { ...r.scale }, marks:(r.marks || []).map(m => ({ ...m })), exifTime:r.exifTime, ori:r.ori, w:r.w, h:r.h, manualTime:r.manualTime }; // per photo
+    state.blind = true; state.sortMode = "random"; state.inited = true; // blind and shuffled
+  }
+  cur = []; scalePts = []; undo = []; lastScale = null; jumpKey = ""; // reset working state
+  refreshControls();                                              // update the controls
+  if (allFiles.length) { allFiles.forEach(o => { rec(o.path).meta = o.meta; }); orderFiles(); const f = files.findIndex(o => !isDone(o.path)); show(f < 0 ? 0 : f); } // reload photos
+  save(); refreshViews();                                         // done
+}
+function refreshControls() {                                      // put every control back in line with state
+  $("scaleType").value = state.scaleType; $("sortMode").value = state.sortMode; $("blindChk").checked = !!state.blind; // toolbar + blind
+  $("ghostChk").checked = !!state.showGhost; $("keepZoomChk").checked = state.keepZoom !== false; $("alignChk").checked = !!state.align; // view
+  $("ovSel").value = state.overlay; $("drawSel").value = state.drawMode; $("spacingMM").value = state.spacingMM; $("setSel").value = traceSet; // new controls
+  showKnown(); buildOrgMenus(); buildInocTable();                 // lists
+}
+$("setSel").addEventListener("change", e => { e.target.blur(); switchSet(e.target.value); }); // set picker
+
+// ---------- Time-lapse video ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));          // wait
+$("btnVideo").onclick = async () => {                             // record the plate's photos as a video
+  if (idx < 0 || !disp) return;                                   // nothing loaded
+  if (typeof MediaRecorder === "undefined") { uiAlert("This browser can't record video."); return; } // unsupported
+  const mime = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"].find(m => MediaRecorder.isTypeSupported(m)); // best format available
+  if (!mime) { uiAlert("This browser can't record video."); return; } // unsupported
+  const o = files[idx], key = o.meta.condition + "|" + o.meta.plate; // this plate
+  const plate = allFiles.filter(f => f.meta.condition + "|" + f.meta.plate === key).map(f => ({ f, r:rec(f.path) })) // its photos
+    .sort((a, b) => ((photoTime(a.r).d || 0) - (photoTime(b.r).d || 0)) || a.f.path.localeCompare(b.f.path)); // in time order
+  const region = { x:-view.tx / view.s, y:-view.ty / view.s, w:stage.clientWidth / view.s, h:stage.clientHeight / view.s }; // what you're zoomed to
+  const vw = 1080, vh = Math.round(vw * region.h / region.w / 2) * 2, sx = vw / region.w; // even-sized frame, scale
+  const outlines = $("stripOutlines").checked, frames = [];       // options and rendered frames
+  for (let i = 0; i < plate.length; i++) {                        // render each frame once
+    $("progress").textContent = `Preparing video… ${i + 1}/${plate.length}`; // progress
+    const { f, r } = plate[i], T = state.align ? transformFor(r) : null; // photo and alignment
+    let img; try { img = await loadFull(f.f); } catch (e) { continue; } // load it
+    const fc = document.createElement("canvas"); fc.width = vw; fc.height = vh; const c = fc.getContext("2d"); // frame canvas
+    c.fillStyle = "#000"; c.fillRect(0, 0, vw, vh); c.save(); c.scale(sx, sx); c.translate(-region.x, -region.y); // region → frame
+    if (T) { c.translate(T.R.x, T.R.y); c.rotate(T.theta); c.scale(T.k, T.k); c.translate(-T.A.x, -T.A.y); } // align to reference
+    c.drawImage(img, 0, 0);                                       // the photo
+    if (outlines) for (const sh of r.shapes) { c.beginPath(); sh.pts.forEach((p, j) => j ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.strokeStyle = orgColour(sh.org); c.lineWidth = 3 / (sx * (T ? T.k : 1)); c.stroke(); } // outlines
+    c.restore();                                                  // frame coordinates
+    const h = hoursOf(r), txt = `${o.meta.condition} · plate ${o.meta.plate} · ${Number.isFinite(h) ? h.toFixed(0) + " h" : r.meta.iso}`; // caption
+    c.font = "bold 30px -apple-system, Helvetica, sans-serif"; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(0, 0, c.measureText(txt).width + 32, 52); c.fillStyle = "#fff"; c.fillText(txt, 16, 37); // caption box
+    const ppm = ppmOf(r); if (ppm) { const pmm = ppm / (T ? T.k : 1) * sx, mm = 10 * pmm < vw * 0.4 ? 10 : 5; c.fillStyle = "#fff"; c.fillRect(24, vh - 40, mm * pmm, 8); c.strokeStyle = "#000"; c.lineWidth = 1; c.strokeRect(24, vh - 40, mm * pmm, 8); c.font = "bold 24px -apple-system, Helvetica, sans-serif"; c.lineWidth = 4; c.strokeText(`${mm} mm`, 24, vh - 50); c.fillText(`${mm} mm`, 24, vh - 50); } // scale bar
+    frames.push(fc);                                              // keep the small frame
+  }
+  if (!frames.length) { updatePanel(); return; }                  // nothing rendered
+  const out = document.createElement("canvas"); out.width = vw; out.height = vh; const oc = out.getContext("2d"); oc.drawImage(frames[0], 0, 0); // recording canvas
+  const rec2 = new MediaRecorder(out.captureStream(30), { mimeType:mime, videoBitsPerSecond:8e6 }), chunks = []; // recorder
+  rec2.ondataavailable = e => { if (e.data.size) chunks.push(e.data); }; const stopped = new Promise(res => rec2.onstop = res); // collect output
+  rec2.start(); const ms = 1000 / Math.max(0.2, +$("fps").value || 2); // start; time per frame
+  const hold = async (fr, dur) => { const t0 = performance.now(); while (performance.now() - t0 < dur) { oc.drawImage(fr, 0, 0); await sleep(50); } }; // redraw so the stream keeps sending frames
+  for (let i = 0; i < frames.length; i++) { $("progress").textContent = `Recording… ${i + 1}/${frames.length}`; await hold(frames[i], i === frames.length - 1 ? 2 * ms : ms); } // play (last frame held twice as long)
+  oc.drawImage(frames[frames.length - 1], 0, 0); await sleep(60); rec2.stop(); await stopped; updatePanel(); // final frame, stop
+  const ext = mime.includes("mp4") ? "mp4" : "webm";              // file type
+  download(`timelapse_${o.meta.condition.replace(/[^\w.-]+/g, "_")}_plate${o.meta.plate}.${ext}`, new Blob(chunks, { type:mime }), mime); // save it
+};
+
 // ---------- Tabs ----------
 function switchTab(t) {                                           // show one of the three views
   tab = t;                                                        // remember it
@@ -1090,8 +1240,8 @@ const COLS = [                                                    // table colum
   ["minF", "Feret min", r => r.m.minF, 2], ["circ", "Circ.", r => r.m.circ, 3], ["solidity", "Solidity", r => r.m.solidity, 3],
   ["rTow", "Towards mm", r => r.m.rTow, 2], ["rAway", "Away mm", r => r.m.rAway, 2], ["inhib", "Inhib. %", r => r.m.inhib, 1], ["pirg", "PIRG %", r => r.m.pirg, 1], ["spacing", "Plug gap mm", r => r.m.spacing, 2],
   ["nCol", "Colonies", r => r.nCol], ["totA", "Plate total mm²", r => r.tot.area, 2], ["totD", "Ø eq of total", r => r.tot.eqD, 2],
-  ["n", "Pts", r => r.n], ["scaleType", "Scale", r => r.scaleType + (r.carried ? "*" : "")],
-  ["flags", "Flags", r => [r.fog ? "foggy" : "", r.nm ? "not measurable" : "", r.edited ? "edited" : "", r.note].filter(Boolean).join("; ")],
+  ["n", "Pts", r => r.n], ["density", "Pts/mm", r => r.density, 2], ["quality", "Clarity", r => r.quality || ""], ["scaleType", "Scale", r => r.scaleType + (r.carried ? "*" : "")],
+  ["flags", "Flags", r => [r.fog ? "foggy" : "", r.nm ? "not measurable" : "", r.afterMerge ? "after merge" : "", r.edited ? "edited" : "", r.note].filter(Boolean).join("; ")],
 ];
 function renderTable() {                                          // draw the data table
   const textCols = new Set(["file", "condition", "plate", "date", "org", "scaleType", "flags"]); // left-aligned columns
@@ -1152,11 +1302,14 @@ function renderGraph() {                                          // draw the gr
   const box = $("graphBox"), W = box.clientWidth, H = box.clientHeight; // available space
   if (!W || !H) return;                                           // not visible yet
   const metric = $("gMetric").value, org = $("gOrg").value, meanMode = $("gMode").value === "mean"; // chosen options
-  const rows = buildRows().filter(r => r.org === org && Number.isFinite(r.m[metric])); // colonies of this organism
+  const noFog = $("gNoFog").checked, noNM = $("gNoNM").checked, noMerge = $("gNoMerge").checked, minQ = +$("gMinQ").value; // filters
+  const all = buildRows().filter(r => r.org === org && Number.isFinite(r.m[metric])); // colonies of this organism
+  const rows = all.filter(r => !(noFog && r.fog) && !(noNM && r.nm) && !(noMerge && r.afterMerge) && (!minQ || r.quality >= minQ)); // apply filters
+  const dropped = all.length - rows.length;                       // how many were filtered out
   const useHours = rows.length > 0 && rows.every(r => Number.isFinite(r.hours)); // can we plot hours?
   const xOf = r => useHours ? r.hours : r.day;                    // x value: hours, or days if hours missing
   const missing = rows.filter(r => !Number.isFinite(r.hours)).length; // rows without hours
-  $("gNote").innerHTML = !rows.length || useHours ? "" : `<span class="warn">${missing} point(s) have no inoculation time — plotting days since first photo instead.</span>`; // explain fallback
+  $("gNote").innerHTML = (dropped ? `${dropped} colony value(s) hidden by filters${minQ ? " (unrated photos count as below)" : ""}. ` : "") + (!rows.length || useHours ? "" : `<span class="warn">${missing} point(s) have no inoculation time — plotting days since first photo instead.</span>`); // explain filters and fallback
   const totalWord = metric === "area" ? "added together" : metric === "eqD" ? "Ø of one circle with the combined area" : ["rTow", "rAway", "inhib", "pirg", "spacing"].includes(metric) ? "taken from the colony that contains its plug" : "area-weighted mean"; // how plate totals are made
   $("gHelp").innerHTML = `Filled dots = plate value (several colonies: ${totalWord}) · hollow dots = individual colonies, coloured by colony # · hover for details · click a point to open the photo · click a legend entry to hide/show`; // help line
   const photos = {};                                              // photo → its colonies of this organism
@@ -1234,7 +1387,7 @@ $("graphBox").addEventListener("click", e => {                    // clicks on t
   const g = e.target.closest("[data-cond]"); if (g) { const c = g.dataset.cond; hiddenConds.has(c) ? hiddenConds.delete(c) : hiddenConds.add(c); renderGraph(); return; } // legend toggle
   const d = e.target.closest("[data-path]"); if (d) openPath(d.dataset.path); // open the photo behind a point
 });
-["gMetric", "gOrg", "gMode"].forEach(id => $(id).addEventListener("change", renderGraph)); // redraw on option change
+["gMetric", "gOrg", "gMode", "gNoFog", "gNoNM", "gNoMerge", "gMinQ"].forEach(id => $(id).addEventListener("change", renderGraph)); // redraw on option change
 
 // ---------- Navigation ----------
 async function go(step) { if (cur.length && !(await uiConfirm("Discard the unfinished outline?"))) return; cur = []; show(idx + step); } // prev/next
@@ -1267,6 +1420,11 @@ document.addEventListener("keydown", e => {                       // keyboard sh
   else if (/^[1-9]$/.test(k) && +k <= state.orgs.length) { $("orgSel").selectedIndex = +k - 1; renderOverlay(); } // organism 1–9
   else if (k === "f") { r.fog = !r.fog; touch(r); save(); updatePanel(); } // toggle foggy
   else if (k === "n") { r.nm = !r.nm; touch(r); save(); updatePanel(); }   // toggle unmeasurable
+  else if (k === "m") { r.merged = !r.merged; touch(r); save(); updatePanel(); refreshViews(); } // toggle merged
+  else if (k === "q") { r.quality = ((r.quality || 0) + 1) % 4; touch(r); save(); updatePanel(); } // cycle edge clarity (0 = not rated)
+  else if (k === "h") { state.overlay = { full:"line", line:"off", off:"full" }[state.overlay]; $("ovSel").value = state.overlay; save(); renderOverlay(); } // cycle overlay
+  else if (k === "t") { state.drawMode = state.drawMode === "free" ? "click" : "free"; $("drawSel").value = state.drawMode; cur = []; save(); renderOverlay(); } // tracing method
+  else if (k === " ") { e.preventDefault(); spaceHeld = true; }   // hold to pan in freehand mode
   else if (k === "b") { state.blind = !state.blind; $("blindChk").checked = state.blind; save(); updatePanel(); } // toggle blind mode
   else if (k === "g") { state.showGhost = !state.showGhost; $("ghostChk").checked = state.showGhost; save(); renderOverlay(); } // previous trace on/off
   else if (k === "arrowright") go(1);                              // next
@@ -1293,11 +1451,11 @@ const today = () => new Date().toISOString().slice(0, 10);         // date stamp
 const csvCell = v => { const s = v === undefined || v === null || (typeof v === "number" && !Number.isFinite(v)) ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }; // quote where needed
 $("btnCSV").onclick = () => {                                     // build the results spreadsheet
   const n = (v, d = 4) => Number.isFinite(v) ? v.toFixed(d) : ""; // number formatting
-  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","traced_at","edited_at","note","tool_version"]; // column names
+  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","points_per_mm_perimeter","trace_method","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","marked_merged","after_merge","edge_clarity","traced_at","edited_at","note","trace_set","tool_version"]; // column names
   const rows = [head].concat(buildRows().map(r => [r.label, r.path, r.condition, r.plate, r.date, r.day, r.photoTime, r.timeSource, r.inoculated, n(r.hours, 2), r.org, r.i, r.nCol || "",
-    n(r.tot.area), n(r.tot.eqD), r.n, n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
-    r.scaleType, n(r.scalePx, 2), r.scaleMM, n(r.ppm), r.carried ? "yes" : "", r.fog ? "yes" : "", r.nm ? "yes" : "", r.traced, r.edited, r.note, VERSION])); // one row per colony
-  download(`colony_measurements_${today()}.csv`, rows.map(r => r.map(csvCell).join(",")).join("\n"), "text/csv"); // save it
+    n(r.tot.area), n(r.tot.eqD), r.n, n(r.density, 3), r.org ? r.method : "", n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
+    r.scaleType, n(r.scalePx, 2), r.scaleMM, n(r.ppm), r.carried ? "yes" : "", r.fog ? "yes" : "", r.nm ? "yes" : "", r.merged ? "yes" : "", r.afterMerge ? "yes" : "", r.quality || "", r.traced, r.edited, r.note, traceSet, VERSION])); // one row per colony
+  download(`colony_measurements${traceSet === "repeat" ? "_REPEAT" : ""}_${today()}.csv`, rows.map(r => r.map(csvCell).join(",")).join("\n"), "text/csv"); // save it
 };
 
 // ---------- Export: ImageJ / Fiji macro ----------
@@ -1358,7 +1516,7 @@ $("btnIJ").onclick = () => {                                      // write a mac
 // ---------- Backup / restore (restore merges, newest change per photo wins) ----------
 $("btnBackup").onclick = () => {                                  // download everything
   state.sinceBackup = 0; save(); if (idx >= 0) updatePanel();     // reset the reminder
-  download(`colony_tracer_backup_${today()}.json`, JSON.stringify({ ...state, exported: new Date().toISOString(), version: VERSION }), "application/json"); // full backup incl. every point
+  download(`colony_tracer_backup${traceSet === "repeat" ? "_REPEAT" : ""}_${today()}.json`, JSON.stringify({ ...state, exported: new Date().toISOString(), version: VERSION }), "application/json"); // full backup incl. every point
 };
 $("restoreInput").addEventListener("change", async e => {         // load one or more backups
   let added = 0, kept = 0;                                        // counts for the summary
@@ -1384,6 +1542,7 @@ window.addEventListener("resize", () => { if (tab === "trace") { sizeCanvases();
 sizeCanvases();                                                   // initial sizing
 buildInocTable();                                                 // inoculation inputs from any saved progress
 buildOrgMenus();                                                  // organism menus
+refreshControls();                                                // all controls in line with the saved state
 </script>
 </body>
 </html>
