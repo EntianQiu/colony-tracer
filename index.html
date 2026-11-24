@@ -192,7 +192,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.7";                                            // tool version, written into every export
+const VERSION = "1.8";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const STORE_KEY = "colonyTracer.v1";                              // name of the saved-progress slot in the browser
 const MAX_DISPLAY = 2400;                                         // longest side of the on-screen copy (keeps zooming smooth)
@@ -803,7 +803,7 @@ function buildRows() {                                            // every trace
       scaleType: sc.type || "", scalePx: sc.px, scaleMM: sc.mm, ppm, carried: !!sc.carried, // scale fields
       fog: !!r.fog, nm: !!r.nm, note: r.note || "",               // flags
     };
-    if (!r.shapes.length) { if (r.nm || r.fog || r.note) rows.push({ ...base, org:"", i:"", n:"", m:{}, nCol:0, tot:{}, traced:"", edited:"", label:"" }); continue; } // flagged but untraced
+    if (!r.shapes.length) { if (r.nm || r.fog || r.note || r.scale || (r.marks && r.marks.length)) rows.push({ ...base, aligned: transformFor(r) ? "yes" : "", org:"", i:"", n:"", m:{}, nCol:0, tot:{}, traced:"", edited:"", label:"" }); continue; } // flagged but untraced
     const ms = r.shapes.map(s => ({ ...measure(s.pts, ppm), ...radii(s, r, ppm) })); // measurements of every outline
     const T = transformFor(r);                                    // alignment info for the CSV
     r.shapes.forEach((s, si) => {                                 // one row per colony
