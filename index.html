@@ -141,6 +141,7 @@ tbody tr:hover { background:#232832; }
     <div class="muted">Uses the area you're zoomed to. Turn on alignment first for a steady plate.</div>
     <h3>Housekeeping</h3>
     <div><button id="clearScales">Clear all scales</button> <button id="startFresh">Start fresh…</button></div>
+    <div><button id="clearOutlines">Clear outlines only…</button> <span class="muted">keeps scales, landmarks, times and notes</span></div>
     <h3>Reliability</h3>
     <label>Tracing set <select id="setSel"><option value="main">Main</option><option value="repeat">Repeat (blind re-trace sample)</option></select></label>
     <div class="muted">The repeat set is stored separately and shows one random photo per condition × day, blind and shuffled. Re-trace those; compare the two CSVs by path + organism + colony #.</div>
@@ -206,7 +207,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.9";                                            // tool version, written into every export
+const VERSION = "1.10";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -596,6 +597,7 @@ function restoreSnap(r, json) {                                   // put a snaps
 }
 
 let down = null;                                                  // where a press started (for drag vs click)
+let traceStart = 0;                                               // when the current outline was started
 let spaceHeld = false;                                            // Space held = pan in freehand mode
 document.addEventListener("keyup", e => { if (e.key === " ") spaceHeld = false; }); // released
 stage.addEventListener("pointerdown", e => {                      // mouse/trackpad pressed
@@ -611,7 +613,7 @@ stage.addEventListener("pointerdown", e => {                      // mouse/track
     return;                                                       // done
   }
   if (!hit && state.drawMode === "free" && mode === "trace" && !lmMode && !spaceHeld) { // start a freehand outline
-    cur = [toImg(e.clientX - rect.left, e.clientY - rect.top)]; down = { free:true }; // first point
+    cur = [toImg(e.clientX - rect.left, e.clientY - rect.top)]; down = { free:true }; traceStart = Date.now(); // first point, start the clock
     stage.setPointerCapture(e.pointerId); renderOverlay(); return; // keep drawing
   }
   if (hit && hit.kind !== "scale") snapshot();                    // remember outlines before editing
@@ -703,6 +705,7 @@ function addPoint(sx, sy) {                                       // handle a cl
   } else {                                                        // tracing an outline
     const last = cur[cur.length - 1];                             // previous point
     if (last) { const s = toScr(last); if (Math.hypot(s.x - sx, s.y - sy) < 3) return; } // ignore double-click duplicates
+    if (!cur.length) traceStart = Date.now();                     // first click starts the clock
     cur.push(p);                                                  // add the point
   }
   renderOverlay(); updatePanel();                                 // redraw
@@ -719,7 +722,11 @@ function closeShape(method = "click") {                           // finish the 
   if (cur.length < 3) return false;                               // need at least a triangle
   const r = rec(files[idx].path);                                 // current record
   snapshot();                                                     // so Z can remove it again
-  r.shapes.push({ org: $("orgSel").value, method, traced: new Date().toISOString(), pts: cur.map(p => ({ x:+p.x.toFixed(1), y:+p.y.toFixed(1) })) }); // save outline + timestamp
+  const k = align ? align.k : 1, ppmNow = ppmOf(r);               // display scale and photo scale
+  r.shapes.push({ org: $("orgSel").value, method, traced: new Date().toISOString(),
+    secs: traceStart ? Math.round((Date.now() - traceStart) / 100) / 10 : null, // seconds spent tracing
+    contrast: filterIdx, zoom: ppmNow ? +(view.s * k * ppmNow).toFixed(2) : null, // contrast level, screen px per mm
+    spacing: method === "free" ? state.spacingMM : null, pts: cur.map(p => ({ x:+p.x.toFixed(1), y:+p.y.toFixed(1) })) }); // save outline + timestamp
   r.nm = false; touch(r); state.sinceBackup++;                    // measurable; count towards the backup reminder
   cur = []; save(); renderOverlay(); updatePanel(); refreshViews(); // clear and redraw
   return true;                                                    // closed successfully
@@ -856,7 +863,7 @@ function buildRows() {                                            // every trace
       const same = ms.filter((_, j) => r.shapes[j].org === s.org); // colonies of the same organism on this photo
       const tot = { area: combine(same, "area"), eqD: combine(same, "eqD") }; // plate totals
       const i = orgIndex(r.shapes, si);                           // colony number within organism
-      rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, method:s.method || "click", density: ms[si].perim > 0 ? s.pts.length / ms[si].perim : NaN, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
+      rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, method:s.method || "click", secs:s.secs, contrast:s.contrast, zoom:s.zoom, spacing:s.spacing, density: ms[si].perim > 0 ? s.pts.length / ms[si].perim : NaN, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
     });
   }
   addPirg(rows);                                                  // standard inhibition vs control plates
@@ -1093,6 +1100,12 @@ $("clearScales").onclick = async () => {                          // remove ever
   if (!(await uiConfirm("Remove the scale from every photo? You'll set it again on the next photo you open."))) return; // check
   for (const r of Object.values(state.imgs)) delete r.scale;      // clear them
   lastScale = null; save(); if (idx >= 0) { mode = "scale"; scalePts = []; renderOverlay(); updatePanel(); } refreshViews(); // ask for a new one
+};
+$("clearOutlines").onclick = async () => {                        // wipe traces and tracing flags, keep the setup
+  if (!(await uiConfirm("Delete every outline, plus the foggy / not measurable / merged / clarity flags, in this tracing set? Scales, landmarks, photo times and notes are kept. Click Backup first if you want the old traces."))) return; // check
+  for (const r of Object.values(state.imgs)) { r.shapes = []; r.fog = false; r.nm = false; r.merged = false; r.quality = 0; touch(r); } // clear
+  state.sinceBackup = 0; undo = []; cur = []; jumpKey = ""; save(); // reset counters
+  if (idx >= 0) { renderOverlay(); updatePanel(); } refreshViews(); // redraw
 };
 $("startFresh").onclick = async () => {                           // wipe all tracings in this file
   if (!(await uiConfirm("Delete ALL outlines, scales, landmarks, flags and notes saved in this file? Settings (known length, organisms, inoculation times) are kept. Click Backup first if you might want them back."))) return; // check
@@ -1451,9 +1464,9 @@ const today = () => new Date().toISOString().slice(0, 10);         // date stamp
 const csvCell = v => { const s = v === undefined || v === null || (typeof v === "number" && !Number.isFinite(v)) ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }; // quote where needed
 $("btnCSV").onclick = () => {                                     // build the results spreadsheet
   const n = (v, d = 4) => Number.isFinite(v) ? v.toFixed(d) : ""; // number formatting
-  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","points_per_mm_perimeter","trace_method","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","marked_merged","after_merge","edge_clarity","traced_at","edited_at","note","trace_set","tool_version"]; // column names
+  const head = ["label","path","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","points_per_mm_perimeter","trace_method","trace_seconds","contrast_level","zoom_screen_px_per_mm","freehand_spacing_mm","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","marked_merged","after_merge","edge_clarity","traced_at","edited_at","note","trace_set","tool_version"]; // column names
   const rows = [head].concat(buildRows().map(r => [r.label, r.path, r.condition, r.plate, r.date, r.day, r.photoTime, r.timeSource, r.inoculated, n(r.hours, 2), r.org, r.i, r.nCol || "",
-    n(r.tot.area), n(r.tot.eqD), r.n, n(r.density, 3), r.org ? r.method : "", n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
+    n(r.tot.area), n(r.tot.eqD), r.n, n(r.density, 3), r.org ? r.method : "", r.secs ?? "", r.contrast ?? "", r.zoom ?? "", r.spacing ?? "", n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
     r.scaleType, n(r.scalePx, 2), r.scaleMM, n(r.ppm), r.carried ? "yes" : "", r.fog ? "yes" : "", r.nm ? "yes" : "", r.merged ? "yes" : "", r.afterMerge ? "yes" : "", r.quality || "", r.traced, r.edited, r.note, traceSet, VERSION])); // one row per colony
   download(`colony_measurements${traceSet === "repeat" ? "_REPEAT" : ""}_${today()}.csv`, rows.map(r => r.map(csvCell).join(",")).join("\n"), "text/csv"); // save it
 };
