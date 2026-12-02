@@ -207,7 +207,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.10";                                            // tool version, written into every export
+const VERSION = "1.11";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -220,6 +220,10 @@ const COLONY_COLOURS = ["#ffffff", "#ffd166", "#ff8fab", "#a0e7e5", "#cdb4db"]; 
 const FILTERS = ["none", "contrast(1.7) brightness(1.05)", "grayscale(1) contrast(2.6) brightness(1.1)"]; // contrast-boost levels
 const MONTHS = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 }; // month name → number
 const HANDLE_PX = 9;                                              // how close (screen px) a click must be to grab a handle
+const SKIP_DIRS = /(^|\/)(post-experiment|excluded|representative|summary photos)[^/]*\//i; // folders of photos that are not analysed
+const ALIASES = {                                                 // old file name → new file name, for photos renamed on 2 Dec 2026
+  "017.JPG":"P1_017_30oct.JPG", "018.JPG":"P1_018_30oct.JPG", "050.JPG":"P1_050_30oct.JPG", // unlabelled D14 tops
+  "IMG_7822.JPG":"P1_025_30oct.JPG", "IMG_7853 2.JPG":"P1_019_30oct.JPG" };              // D14 tops found in the wrong folder
 
 // ---------- Page elements ----------
 const $ = id => document.getElementById(id);                      // shorthand for finding elements
@@ -433,8 +437,15 @@ $("folderInput").addEventListener("change", e => {                // when a fold
     .filter(o => /\.(jpe?g|png)$/i.test(o.path))                  // photos only
     .filter(o => !/(^|\/)(qc|\.venv|\.[^/]*)\//i.test(o.path) && !o.f.name.startsWith(".")) // skip qc output, venvs and hidden files
     .filter(o => inc || !/undersides/i.test(o.path))              // skip undersides unless ticked
+    .filter(o => !SKIP_DIRS.test(o.path))                         // skip post-experiment, excluded, zoom and summary folders
     .map(o => ({ ...o, meta: parseMeta(o.path) }));               // attach condition/plate/date
-  allFiles.forEach(o => { rec(o.path).meta = o.meta; });          // store details with each record
+  const moved = matchMovedRecords(allFiles.map(o => o.path));     // re-attach saved records to photos that were moved or renamed
+  allFiles.forEach(o => {                                         // each photo
+    const r = rec(o.path), sig = o.f.size + "|" + o.f.lastModified; // its record and a fingerprint of the file
+    if (r.fileSig !== sig) { delete r.exifTime; delete r.ori; }   // new or changed file (or first load in v1.11): re-read time and rotation
+    r.fileSig = sig; r.meta = o.meta;                             // remember fingerprint and details
+  });
+  if (moved.n || moved.amb.length) uiAlert(`Matched ${moved.n} saved photo record(s) to moved/renamed files` + (moved.amb.length ? `; ${moved.amb.length} name(s) matched more than one record and were left alone` : "") + "."); // report
   if (!allFiles.length) { uiAlert("No photos found in that folder."); return; } // nothing to show
   orderFiles(); save();                                           // put them in order and remember
   $("empty").hidden = true;                                       // hide the welcome message
@@ -442,6 +453,19 @@ $("folderInput").addEventListener("change", e => {                // when a fold
   show(first < 0 ? 0 : first);                                    // or the first photo if all are done
   buildInocTable(); readAllExif();                                // set up inoculation inputs; read photo times
 });
+function baseName(p) { const n = p.split("/").pop(); return ALIASES[n] || n; } // file name, translated through known renames
+function matchMovedRecords(paths) {                               // give each loaded photo the saved record of the same file name
+  const loaded = new Set(paths), byName = {};                     // photos now loaded; saved records grouped by name
+  for (const k of Object.keys(state.imgs)) if (!loaded.has(k)) (byName[baseName(k)] = byName[baseName(k)] || []).push(k); // only records not already in use
+  let n = 0; const amb = [];                                      // counts for the report
+  for (const p of paths) {                                        // each loaded photo
+    if (state.imgs[p]) continue;                                  // already has its own record
+    const c = byName[baseName(p)] || [];                          // saved records with the same name
+    if (c.length === 1) { state.imgs[p] = state.imgs[c[0]]; state.imgs[p].movedFrom = c[0]; delete state.imgs[c[0]]; byName[baseName(p)] = []; n++; } // move it across
+    else if (c.length > 1) amb.push(p);                           // ambiguous: leave for the user
+  }
+  return { n, amb };                                              // summary
+}
 function hash(s) { let h = state.seed; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 2654435761) >>> 0; return h; } // stable pseudo-random number per photo
 function orderFiles() {                                           // sort the photos by the chosen order
   const by = (...keys) => (a, b) => { for (const k of keys) { const c = k(a).localeCompare(k(b)); if (c) return c; } return a.path.localeCompare(b.path); }; // compare by several keys
