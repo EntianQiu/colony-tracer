@@ -87,6 +87,7 @@ tbody tr:hover { background:#232832; }
   <label>Known length (mm) <input type="number" id="knownMM" step="0.01" min="0.01" placeholder="?"></label>
   <button id="btnPrev">◀</button>
   <button id="btnNext">▶</button>
+  <button id="btnRecentre" title="Lost? Fit the whole photo on screen and centre it (key 0)">⌖ Recentre</button>
   <button id="btnTodo">Next untraced ⏭</button>
   <select id="jump" title="Jump to a photo"><option>Jump to photo…</option></select>
   <div class="sep"></div>
@@ -210,7 +211,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.12";                                            // tool version, written into every export
+const VERSION = "1.13";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -564,10 +565,23 @@ function sizeCanvases() {                                         // keep canvas
     c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);       // draw in normal screen units
   }
 }
-function fitView() {                                              // zoom so the whole photo fits
+function fitView() {                                              // zoom so the whole photo fits and is centred
   const W = stage.clientWidth, H = stage.clientHeight;            // available space
-  const s = Math.min(W / natW, H / natH) * 0.98;                  // scale to fit, with a small margin
-  view = { s, tx:(W - natW * s) / 2, ty:(H - natH * s) / 2 };     // centre it
+  const T = typeof align === "undefined" ? null : align;          // current alignment (null = none)
+  const cs = [{ x:0, y:0 }, { x:natW, y:0 }, { x:natW, y:natH }, { x:0, y:natH }].map(c => mapWith(T, c)); // photo corners as drawn (rotated/shifted if aligned)
+  const x0 = Math.min(...cs.map(c => c.x)), x1 = Math.max(...cs.map(c => c.x)); // left and right edges
+  const y0 = Math.min(...cs.map(c => c.y)), y1 = Math.max(...cs.map(c => c.y)); // top and bottom edges
+  const s = Math.min(W / (x1 - x0), H / (y1 - y0)) * 0.98;        // scale to fit, with a small margin
+  view = { s, tx:(W - (x1 - x0) * s) / 2 - x0 * s, ty:(H - (y1 - y0) * s) / 2 - y0 * s }; // centre the drawn photo
+}
+function recentre() { if (!disp) return; fitView(); renderAll(); } // "find my photo again": fit and centre (button and 0 key)
+function keepCentre(change) {                                     // apply a change (e.g. alignment on/off) without the photo jumping away
+  if (!disp || !view) { change(); return; }                       // nothing on screen yet
+  const W = stage.clientWidth / 2, H = stage.clientHeight / 2;    // screen centre
+  const p = toImg(W, H);                                          // photo point currently at the centre
+  change();                                                       // make the change (alignment may now differ)
+  const q = mapWith(align, p);                                    // where that photo point now sits in view space
+  view.tx = W - q.x * view.s; view.ty = H - q.y * view.s;         // put it back at the centre
 }
 // Alignment: a similarity transform (shift, rotate, zoom) from this photo's pixels into the plate's reference photo
 const markKey = m => m.type === "dot" ? "dot" : "plug:" + m.org;  // landmark identity, e.g. "dot" or "plug:M. albus"
@@ -614,7 +628,7 @@ stage.addEventListener("wheel", e => {                            // scroll to z
   e.preventDefault();                                             // stop the page scrolling
   const rect = stage.getBoundingClientRect();                     // stage position on the page
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;    // cursor within the stage
-  const p = toImg(mx, my);                                        // photo point under the cursor
+  const p = { x:(mx - view.tx) / view.s, y:(my - view.ty) / view.s }; // point under the cursor in view space (after alignment; v1.13 fix: was raw photo pixels, which spiralled when aligned)
   const f = Math.exp(-e.deltaY * 0.0015);                         // smooth zoom factor
   view.s = Math.max(0.02, Math.min(view.s * f, 8));               // apply, within limits
   view.tx = mx - p.x * view.s; view.ty = my - p.y * view.s;       // keep that point under the cursor
@@ -1165,7 +1179,8 @@ $("knownMM").addEventListener("change", async e => {                    // known
   save(); if (idx >= 0) { updatePanel(); renderOverlay(); } refreshViews(); // refresh
 });
 
-$("alignChk").addEventListener("change", e => { state.align = e.target.checked; save(); updateAlign(); if (disp) renderAll(); updatePanel(); }); // alignment switch
+$("btnRecentre").onclick = e => { e.target.blur(); recentre(); }; // recentre button
+$("alignChk").addEventListener("change", e => { keepCentre(() => { state.align = e.target.checked; save(); updateAlign(); }); if (disp) renderAll(); updatePanel(); e.target.blur(); }); // alignment switch, same spot kept centred
 $("clearScales").onclick = async () => {                          // remove every scale
   if (!(await uiConfirm("Remove the scale from every photo? You'll set it again on the next photo you open."))) return; // check
   for (const r of Object.values(state.imgs)) delete r.scale;      // clear them
@@ -1504,7 +1519,7 @@ document.addEventListener("keydown", e => {                       // keyboard sh
   else if (k === "escape") { cur = []; scalePts = []; lmMode = null; if (r.scale) mode = "trace"; renderOverlay(); } // cancel
   else if (k === "d") startLandmark("dot");                       // place lid dot
   else if (k === "p") startLandmark("plug");                      // place plug of the current organism
-  else if (k === "a") { state.align = !state.align; $("alignChk").checked = state.align; save(); updateAlign(); renderAll(); updatePanel(); } // alignment on/off
+  else if (k === "a") { keepCentre(() => { state.align = !state.align; $("alignChk").checked = state.align; save(); updateAlign(); }); renderAll(); updatePanel(); } // alignment on/off, same spot kept centred
   else if (k === "r") { mode = "scale"; scalePts = []; cur = []; renderOverlay(); }      // redo scale
   else if (/^[1-9]$/.test(k) && +k <= state.orgs.length) { $("orgSel").selectedIndex = +k - 1; renderOverlay(); } // organism 1–9
   else if (k === "f") { r.fog = !r.fog; touch(r); save(); updatePanel(); } // toggle foggy
@@ -1521,7 +1536,7 @@ document.addEventListener("keydown", e => {                       // keyboard sh
   else if (k === "arrowleft") go(-1);                              // previous
   else if (k === "u") nextTodo();                                  // next untraced
   else if (k === "c") { filterIdx = (filterIdx + 1) % FILTERS.length; renderImage(); } // contrast boost
-  else if (k === "0") { fitView(); renderAll(); }                  // fit view
+  else if (k === "0") recentre();                                  // fit and centre the photo
 });
 
 // ---------- Export: CSV ----------
