@@ -183,7 +183,9 @@ tbody tr:hover { background:#232832; }
         <option value="spacing">Plug spacing (mm)</option>
       </select></label>
       <label>of <select id="gOrg"></select></label>
-      <label>as <select id="gMode"><option value="plates">each plate</option><option value="mean">condition mean ± SD</option></select></label>
+      <label>show <select id="gKind"><option value="time">growth over time</option><option value="box">box plot: compare conditions</option></select></label>
+      <label id="gDayWrap" hidden>on <select id="gDay"></select></label>
+      <label id="gModeWrap">as <select id="gMode"><option value="plates">each plate</option><option value="mean">condition mean ± SD</option></select></label>
       <label>experiment <select id="gExp"></select></label>
       <label><input type="checkbox" id="gNoClip" checked> drop cut off</label>
       <label><input type="checkbox" id="gNoFog"> drop foggy</label>
@@ -211,7 +213,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.16";                                            // tool version, written into every export
+const VERSION = "1.17";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -1587,6 +1589,8 @@ function renderGraph() {                                          // draw the gr
   const plateVals = Object.values(byDay).map(ps => ps.length === 1 ? ps[0] : { ...ps[0], x: ps.reduce((a, p) => a + p.x, 0) / ps.length, y: ps.reduce((a, p) => a + p.y, 0) / ps.length, cols: ps.flatMap(p => p.cols), file: ps.map(p => p.file).join(" + "), nFr: ps.length }); // one value per plate per day: mean of its framings
   const conds = [...new Set(allRows.filter(r => (r.exp || "?") === ex).map(r => r.condition))].sort(); // this experiment's conditions (stable colours)
   const colour = c => COND_COLOURS[conds.indexOf(c) % COND_COLOURS.length]; // condition colour
+  const boxMode = $("gKind").value === "box"; $("gDayWrap").hidden = !boxMode; $("gModeWrap").hidden = boxMode; // box-plot controls
+  if (boxMode) { renderBoxPlot(box, W, H, plateVals, conds, colour, metric, org, rows.length); return; } // compare conditions on one day
   let series;                                                     // lines to draw
   if (meanMode) {                                                 // condition mean ± SD of the plate values, per photo date
     const by = {};                                                // condition → date → plate values
@@ -1650,11 +1654,48 @@ function renderGraph() {                                          // draw the gr
   const src = s => known.filter(r => photoTime(r).src === s).length; // count by time source
   $("timeStats").innerHTML = `Photo times: ${src("camera")} from camera, ${src("manual")} typed in` + (src("filename (noon guess)") ? `, <span class="warn">${src("filename (noon guess)")} guessed from filename</span>` : ""); // summary
 }
+function quantile(v, q) { const s = [...v].sort((a, b) => a - b), i = (s.length - 1) * q, lo = Math.floor(i); return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo); } // linear-interpolation quantile (as R's default)
+function renderBoxPlot(box, W, H, plateVals, conds, colour, metric, org, nRows) { // one measurement, one day, conditions side by side
+  const gd = $("gDay"), prev = gd.value, dates = [...new Set(plateVals.map(p => p.date))].filter(Boolean).sort(); // days with data
+  const d0 = dates[0] ? new Date(dates[0]) : null, dn = d => d0 ? Math.round((new Date(d) - d0) / 864e5) : ""; // day numbers (from the first photo shown)
+  gd.innerHTML = `<option value="last">each plate's last traced day</option>` + dates.map(d => `<option value="${d}"${d === prev ? " selected" : ""}>D${dn(d)} · ${d}</option>`).join(""); // day menu
+  if (prev === "last" || !dates.includes(prev)) gd.value = prev && dates.includes(prev) ? prev : "last"; // keep the choice
+  const day = gd.value, pick = {};                                // chosen day; plate → its value
+  for (const p of plateVals) { const k = p.cond + "|" + p.plate; if (day === "last" ? (!pick[k] || p.date > pick[k].date) : p.date === day) pick[k] = p; } // one value per plate
+  const groups = conds.filter(c => !hiddenConds.has(c)).map(c => ({ c, v: Object.values(pick).filter(p => p.cond === c) })).filter(g => g.v.length); // conditions with data
+  const all = groups.flatMap(g => g.v.map(p => p.y)), yMin = Math.min(0, ...all), yMax = Math.max(1e-9, ...all); // y range (from 0 unless negative)
+  const m = { l:64, r:24, t:28, b: groups.length > 5 ? 110 : 64 }, pw = W - m.l - m.r, ph = H - m.t - m.b; // margins, plot size
+  const sy = y => m.t + ph - (y - yMin) / ((yMax - yMin) * 1.08 || 1) * ph, bw = Math.min(90, pw / Math.max(1, groups.length) * 0.5); // y → pixels; box width
+  const cx = i => m.l + (i + 0.5) * pw / Math.max(1, groups.length); // box centre x
+  const label = $("gMetric").selectedOptions[0].textContent;      // axis title
+  let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,sans-serif" font-size="12">`; // start
+  for (const t of niceTicks(yMin, yMax * 1.08, 6)) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(t)}" y2="${sy(t)}" stroke="#2e323b"/><text x="${m.l - 8}" y="${sy(t) + 4}" text-anchor="end" fill="#9aa1ad">${t}</text>`; // grid
+  svg += `<text transform="translate(16 ${m.t + ph / 2}) rotate(-90)" text-anchor="middle" fill="#e6e8ec">${esc(label)} — ${esc(org)} (one value per plate)</text>`; // y title
+  svg += `<text x="${m.l}" y="16" fill="#e6e8ec">${day === "last" ? "Each plate's last traced day" : `Day ${dn(day)} (${day})`} · box = median and interquartile range, whiskers = 1.5 × IQR, dots = plates</text>`; // title
+  groups.forEach((g, i) => {                                      // each condition
+    const v = g.v.map(p => p.y), x = cx(i), col = colour(g.c);    // values, position, colour
+    if (v.length >= 3) {                                          // box needs a few points
+      const q1 = quantile(v, .25), med = quantile(v, .5), q3 = quantile(v, .75), iqr = q3 - q1; // quartiles
+      const lo = Math.min(...v.filter(y => y >= q1 - 1.5 * iqr)), hi = Math.max(...v.filter(y => y <= q3 + 1.5 * iqr)); // whisker ends (Tukey)
+      svg += `<line x1="${x}" x2="${x}" y1="${sy(lo)}" y2="${sy(q1)}" stroke="${col}"/><line x1="${x}" x2="${x}" y1="${sy(q3)}" y2="${sy(hi)}" stroke="${col}"/>`; // whiskers
+      svg += `<line x1="${x - bw / 4}" x2="${x + bw / 4}" y1="${sy(lo)}" y2="${sy(lo)}" stroke="${col}"/><line x1="${x - bw / 4}" x2="${x + bw / 4}" y1="${sy(hi)}" y2="${sy(hi)}" stroke="${col}"/>`; // whisker caps
+      svg += `<rect x="${x - bw / 2}" y="${sy(q3)}" width="${bw}" height="${Math.max(1, sy(q1) - sy(q3))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-width="1.5"/>`; // IQR box
+      svg += `<line x1="${x - bw / 2}" x2="${x + bw / 2}" y1="${sy(med)}" y2="${sy(med)}" stroke="${col}" stroke-width="3"><title>median ${med.toFixed(2)}</title></line>`; // median
+    } else if (v.length) { const mean = v.reduce((a, b) => a + b, 0) / v.length; svg += `<line x1="${x - bw / 2}" x2="${x + bw / 2}" y1="${sy(mean)}" y2="${sy(mean)}" stroke="${col}" stroke-width="2" stroke-dasharray="4 3"><title>mean of ${v.length} (too few for a box)</title></line>`; } // 1–2 plates: just a dashed mean
+    g.v.forEach(p => { const j = ((hash(p.cond + p.plate) % 1000) / 1000 - 0.5) * bw * 0.7; svg += `<circle class="dot" cx="${x + j}" cy="${sy(p.y)}" r="4" fill="${col}" stroke="#111" data-path="${esc(p.path)}"><title>${esc(`${p.file} · plate ${p.plate} · ${p.date}\n${p.y.toFixed(2)}`)}</title></circle>`; }); // every plate, jittered, click to open
+    const lab = `${g.c} (n = ${v.length})`;                       // x label
+    svg += groups.length > 5 ? `<text transform="translate(${x} ${H - m.b + 14}) rotate(-30)" text-anchor="end" fill="#e6e8ec">${esc(lab)}</text>` : `<text x="${x}" y="${H - m.b + 20}" text-anchor="middle" fill="#e6e8ec">${esc(lab)}</text>`; // label
+  });
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(Math.max(0, yMin))}" y2="${sy(Math.max(0, yMin))}" stroke="#9aa1ad"/>`; // baseline
+  if (!groups.length) svg += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa1ad">${nRows ? "No plates on that day." : `No traced ${esc(org)} colonies yet.`}</text>`; // empty message
+  $("gHelp").innerHTML = "One dot per plate (several colonies added together; framings of one plate averaged) · hover for values · click a dot to open its photo · conditions hidden in the growth view stay hidden here. For statistics, export the CSV and test in R.";
+  box.innerHTML = svg + "</svg>";                                 // show it
+}
 $("graphBox").addEventListener("click", e => {                    // clicks on the chart
   const g = e.target.closest("[data-cond]"); if (g) { const c = g.dataset.cond; hiddenConds.has(c) ? hiddenConds.delete(c) : hiddenConds.add(c); renderGraph(); return; } // legend toggle
   const d = e.target.closest("[data-path]"); if (d) openPath(d.dataset.path); // open the photo behind a point
 });
-["gExp", "gNoClip", "gMetric", "gOrg", "gMode", "gNoFog", "gNoNM", "gNoMerge", "gMinQ"].forEach(id => $(id).addEventListener("change", renderGraph)); // redraw on option change
+["gKind", "gDay", "gExp", "gNoClip", "gMetric", "gOrg", "gMode", "gNoFog", "gNoNM", "gNoMerge", "gMinQ"].forEach(id => $(id).addEventListener("change", renderGraph)); // redraw on option change
 
 // ---------- Navigation ----------
 async function go(step) { if (cur.length && !(await uiConfirm("Discard the unfinished outline?"))) return; cur = []; show(idx + step); } // prev/next
