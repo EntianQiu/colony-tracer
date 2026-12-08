@@ -139,7 +139,7 @@ tbody tr:hover { background:#232832; }
     <label><input type="checkbox" id="blindChk"> Blind mode: hide plate, condition and date <kbd>B</kbd></label>
     <textarea id="note" placeholder="Note for this photo (optional)"></textarea>
     <h3>Figure</h3>
-    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse GIF</button> <button id="btnCondGif" title="All plates of this condition side by side, one frame per day">Condition GIF</button> <label>framing <select id="lapseFrame"><option value="auto">auto (centred on colonies)</option><option value="view">current zoom</option></select></label> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
+    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse GIF</button> <button id="btnCondGif" title="All plates of this condition side by side, one frame per day">Condition GIF</button> <label title="Adds a growing line graph of mean colony area ± SD under the plates"><input type="checkbox" id="lapseGraph" checked> + area graph</label> <label>framing <select id="lapseFrame"><option value="auto">auto (centred on colonies)</option><option value="view">current zoom</option></select></label> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
     <div class="muted">Uses the area you're zoomed to. Turn on alignment first for a steady plate.</div>
     <h3>Housekeeping</h3>
     <div><button id="clearScales">Clear all scales</button> <button id="startFresh">Start fresh…</button></div>
@@ -211,7 +211,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.15";                                            // tool version, written into every export
+const VERSION = "1.16";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -1328,6 +1328,37 @@ function dayText(r, iso, d0) {                                    // "D3 · 72 h
   const h = r ? hoursOf(r) : NaN, d = iso && d0 ? Math.round((new Date(iso) - new Date(d0)) / 864e5) : NaN; // hours and day number
   return [Number.isFinite(d) ? `D${d}` : iso, Number.isFinite(h) ? `${h.toFixed(0)} h` : ""].filter(Boolean).join(" · "); // join what's known
 }
+function condAreaSeries(cond, dates) {                          // mean ± SD of plate colony area, per organism, per photo day
+  const rows = buildRows().filter(r => r.condition === cond && r.org && Number.isFinite(r.m.area) && !r.clip && shotClass(r.shot) !== "top"); // traced colonies (cut-off framings and _top views left out)
+  const perPhoto = {};                                            // organism|plate|date|photo → colony areas
+  for (const r of rows) (perPhoto[[r.org, r.plate, r.date, r.path].join("|")] ||= []).push(r.m);
+  const perPlate = {};                                            // organism|plate|date → plate totals from each framing
+  for (const [k, ms] of Object.entries(perPhoto)) { const [org, plate, date] = k.split("|"); (perPlate[[org, plate, date].join("|")] ||= []).push(combine(ms, "area")); } // colonies summed per photo
+  const byOrg = {};                                               // organism → date → plate values (framings averaged)
+  for (const [k, vs] of Object.entries(perPlate)) { const [org, , date] = k.split("|"); ((byOrg[org] ||= {})[date] ||= []).push(vs.reduce((a, b) => a + b, 0) / vs.length); }
+  return Object.entries(byOrg).map(([org, byDate]) => ({ org, pts: dates.map((d, i) => { const v = byDate[d] || []; if (!v.length) return null; const m = v.reduce((a, b) => a + b, 0) / v.length; const sd = v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) : 0; return { i, m, sd, n:v.length }; }).filter(Boolean) })).filter(s => s.pts.length); // summary points
+}
+function drawAreaChart(c, series, dates, upto, x, y, w, h) {      // line chart revealed up to frame `upto`; axes fixed for the whole GIF
+  const L = 64, R = 16, T = 30, B = 36, pw = w - L - R, ph = h - T - B; // margins and plot size
+  const d0 = new Date(dates[0]), day = d => Math.round((new Date(d) - d0) / 864e5), maxD = Math.max(1, day(dates[dates.length - 1])); // day numbers
+  const ymax = Math.max(1e-9, ...series.flatMap(s => s.pts.map(p => p.m + p.sd))) * 1.08; // top of the y axis (all days, so it never rescales)
+  const sx = d => x + L + day(dates[d]) / maxD * pw, sy = v => y + T + ph - v / ymax * ph; // data → pixels
+  c.fillStyle = "#111"; c.fillRect(x, y, w, h);                   // panel background
+  c.strokeStyle = "#444"; c.lineWidth = 1; c.font = "13px -apple-system, Helvetica, sans-serif"; c.fillStyle = "#aaa"; // axes style
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(v => ymax / v <= 5) || 10000; // tidy y ticks
+  for (let v = 0; v <= ymax; v += step) { const yy = sy(v); c.beginPath(); c.moveTo(x + L, yy); c.lineTo(x + L + pw, yy); c.stroke(); c.fillText(String(v), x + L - 8 - c.measureText(String(v)).width, yy + 4); } // gridlines and labels
+  for (let d = 0; d <= maxD; d += maxD > 10 ? 2 : 1) { const xx = x + L + d / maxD * pw; c.fillText(`D${d}`, xx - 9, y + T + ph + 18); } // day labels
+  c.save(); c.translate(x + 16, y + T + ph / 2); c.rotate(-Math.PI / 2); c.fillText("Area (mm²)", -32, 0); c.restore(); // y-axis title
+  c.fillStyle = "#ddd"; c.font = "bold 14px -apple-system, Helvetica, sans-serif"; c.fillText("Mean colony area per plate ± SD", x + L, y + 18); // chart title
+  series.forEach((s, k) => {                                      // each organism
+    const col = orgColour(s.org), pts = s.pts.filter(p => p.i <= upto); // colour; points revealed so far
+    if (pts.length > 1) { c.beginPath(); pts.forEach((p, j) => j ? c.lineTo(sx(p.i), sy(p.m + p.sd)) : c.moveTo(sx(p.i), sy(p.m + p.sd))); [...pts].reverse().forEach(p => c.lineTo(sx(p.i), sy(Math.max(0, p.m - p.sd)))); c.closePath(); c.globalAlpha = 0.22; c.fillStyle = col; c.fill(); c.globalAlpha = 1; } // ± SD band
+    c.beginPath(); pts.forEach((p, j) => j ? c.lineTo(sx(p.i), sy(p.m)) : c.moveTo(sx(p.i), sy(p.m))); c.strokeStyle = col; c.lineWidth = 2.5; c.stroke(); // mean line
+    pts.forEach(p => { c.beginPath(); c.arc(sx(p.i), sy(p.m), p.i === upto ? 5.5 : 3, 0, Math.PI * 2); c.fillStyle = col; c.fill(); }); // points, today's larger
+    const last = pts[pts.length - 1]; if (last && last.i === upto) { c.fillStyle = "#fff"; c.font = "bold 13px -apple-system, Helvetica, sans-serif"; c.fillText(`${last.m.toFixed(0)} mm² (n = ${last.n})`, Math.min(sx(last.i) + 8, x + w - 120), sy(last.m) - 8); } // today's value
+    c.fillStyle = col; c.fillRect(x + w - R - 150, y + 8 + k * 18, 12, 4); c.fillStyle = "#ccc"; c.font = "13px -apple-system, Helvetica, sans-serif"; c.fillText(s.org, x + w - R - 132, y + 14 + k * 18); // legend
+  });
+}
 async function saveGif(frames, name) {                            // encode and download
   $("progress").textContent = "Making GIF…"; await sleep(30);     // let the message show
   const ms = 1000 / Math.max(0.2, +$("fps").value || 2);          // time per frame
@@ -1364,7 +1395,8 @@ $("btnCondGif").onclick = async () => {                           // every plate
   const dates = [...new Set(lists.flat().map(x => x.f.meta.iso))].sort(); // every day photographed
   const n = lists.length, cols = n <= 4 ? n : Math.ceil(Math.sqrt(n * 1.5)), rows = Math.ceil(n / cols); // grid, wider than tall
   const tile = Math.max(160, Math.min(320, Math.floor(1280 / cols))), pad = 4, head = 44; // tile size, gaps, title band
-  const W = cols * tile + (cols + 1) * pad, H = head + rows * tile + (rows + 1) * pad; // frame size
+  const chart = $("lapseGraph").checked ? condAreaSeries(cond, dates) : null, chartH = chart && chart.length ? 230 : 0; // mean area per organism per day, if wanted
+  const W = cols * tile + (cols + 1) * pad, H = head + rows * tile + (rows + 1) * pad + chartH; // frame size
   const imgs = new Map(), frames = [];                            // loaded photos, rendered frames
   for (let di = 0; di < dates.length; di++) {                     // each day
     $("progress").textContent = `Preparing condition GIF… day ${di + 1}/${dates.length}`; // progress
@@ -1382,6 +1414,7 @@ $("btnCondGif").onclick = async () => {                           // every plate
     }
     capLabel(c, `${cond} · ${dayText(anyR, dates[di], dates[0])} · n = ${n}`, pad, 4, 20); // title
     if (auto && regs[0].ppm > 0) scaleBar(c, tile / (regs[0].side / regs[0].ppm), W - 120, 30, 110); // one shared scale bar (every tile has the same mm width)
+    if (chartH) drawAreaChart(c, chart, dates, di, pad, H - chartH, W - 2 * pad, chartH - pad); // growing graph under the plates
     frames.push(fc);                                              // keep it
   }
   await saveGif(frames, `timelapse_${cond}_all_plates.gif`);      // save
