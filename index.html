@@ -121,7 +121,7 @@ tbody tr:hover { background:#232832; }
     <label><input type="checkbox" id="keepZoomChk"> Keep zoom when changing photo</label>
     <label><input type="checkbox" id="alignChk"> Align photos of the same plate <kbd>A</kbd></label>
     <label>Overlays <select id="ovSel"><option value="full">full</option><option value="line">thin lines only</option><option value="off">hidden</option></select> <kbd>H</kbd></label>
-    <label>Tracing <select id="drawSel"><option value="click">click points</option><option value="free">freehand (drag)</option></select> <kbd>T</kbd></label>
+    <label>Tracing <select id="drawSel"><option value="click">click points</option><option value="free">freehand (drag)</option><option value="hover">freehand, no holding (click · move · click)</option></select> <kbd>T</kbd></label>
     <label class="muted">Freehand: one point every <input type="number" id="spacingMM" step="0.05" min="0.05" style="width:64px"> mm · hold <kbd>Space</kbd> to pan</label>
     <h3>Landmarks</h3>
     <div class="muted">Click the lid dot and/or plug centres. Two shared landmarks line photos up; plugs of two organisms give the towards/away radii.</div>
@@ -139,7 +139,7 @@ tbody tr:hover { background:#232832; }
     <label><input type="checkbox" id="blindChk"> Blind mode: hide plate, condition and date <kbd>B</kbd></label>
     <textarea id="note" placeholder="Note for this photo (optional)"></textarea>
     <h3>Figure</h3>
-    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse video</button> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
+    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse GIF</button> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
     <div class="muted">Uses the area you're zoomed to. Turn on alignment first for a steady plate.</div>
     <h3>Housekeeping</h3>
     <div><button id="clearScales">Clear all scales</button> <button id="startFresh">Start fresh…</button></div>
@@ -151,7 +151,7 @@ tbody tr:hover { background:#232832; }
       <b>Scale:</b> line = click its two ends; rim = click 3 points round it. Drag the round handles to adjust; <kbd>R</kbd> to start again.<br>
       <b>Trace:</b> click round the colony edge (include the plug), then <kbd>Enter</kbd> or double-click.<br>
       <b>Landmarks:</b> <kbd>D</kbd> then click the lid dot; <kbd>P</kbd> then click the plug centre (uses the current organism). Drag to adjust, <kbd>⌥</kbd>-click to delete.<br>
-      <b>Freehand:</b> <kbd>T</kbd> switches to drag-to-trace; release to close. Points are placed at a fixed spacing in mm, so detail doesn't depend on effort.<br>
+      <b>Freehand:</b> <kbd>T</kbd> cycles click points → freehand (drag) → freehand, no holding (click, move, click). Points are placed at a fixed spacing in mm, so detail doesn't depend on effort.<br>
       <b>Edit an outline:</b> drag its square corners; drag a small dot between corners to add one; <kbd>⌥ Option</kbd>-click a corner to delete it. <kbd>Z</kbd> undoes the last edit.<br>
       <kbd>Z</kbd>/<kbd>⌫</kbd> undo · <kbd>Esc</kbd> cancel · <kbd>1</kbd>–<kbd>9</kbd> organism · <kbd>Enter</kbd> (nothing open) = next photo · <kbd>←</kbd><kbd>→</kbd> · <kbd>U</kbd> next untraced · <kbd>X</kbd> cut off · <kbd>C</kbd> contrast · scroll = zoom · drag = pan · <kbd>0</kbd> fit view<br>
       Progress saves in this browser for <i>this file</i>. Keep using the same file, and click <b>Backup</b> at the end of each session.
@@ -211,7 +211,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.13";                                            // tool version, written into every export
+const VERSION = "1.14";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -687,6 +687,10 @@ stage.addEventListener("pointerdown", e => {                      // mouse/track
     if (s.pts.length > 3) { snapshot(); s.pts.splice(hit.i, 1); s.edited = new Date().toISOString(); touch(rec(files[idx].path)); save(); renderOverlay(); updatePanel(); refreshViews(); } // remove it
     return;                                                       // done
   }
+  if (state.drawMode === "hover" && mode === "trace" && !lmMode && !spaceHeld && (cur.length || !hit)) { // no-hold freehand: click to start, click again to finish
+    if (!cur.length) { cur = [toImg(e.clientX - rect.left, e.clientY - rect.top)]; traceStart = Date.now(); renderOverlay(); return; } // first click: start following the pointer
+    if (cur.length >= 3) closeShape("free"); else { cur = []; renderOverlay(); } return; // second click: close the outline (too short = cancel)
+  }
   if (!hit && state.drawMode === "free" && mode === "trace" && !lmMode && !spaceHeld) { // start a freehand outline
     cur = [toImg(e.clientX - rect.left, e.clientY - rect.top)]; down = { free:true }; traceStart = Date.now(); // first point, start the clock
     stage.setPointerCapture(e.pointerId); renderOverlay(); return; // keep drawing
@@ -698,7 +702,7 @@ stage.addEventListener("pointerdown", e => {                      // mouse/track
 stage.addEventListener("pointermove", e => {                      // pointer moved
   const rect = stage.getBoundingClientRect();                     // stage position
   mouse = { x:e.clientX - rect.left, y:e.clientY - rect.top };    // cursor within the stage
-  if (down && down.free) {                                        // freehand drawing
+  if ((down && down.free) || (!down && state.drawMode === "hover" && cur.length && mode === "trace")) { // freehand drawing (held, or no-hold mode following the pointer)
     const p = toImg(mouse.x, mouse.y), last = cur[cur.length - 1], ppm = ppmOf(rec(files[idx].path)); // new point, last point, scale
     const step = ppm ? state.spacingMM * ppm : 4 / view.s;         // fixed spacing in mm (or 4 screen px without a scale)
     if (Math.hypot(p.x - last.x, p.y - last.y) >= step) cur.push(p); // add a point once far enough
@@ -739,6 +743,7 @@ stage.addEventListener("pointerup", e => {                        // button rele
     touch(r); save(); updatePanel(); refreshViews(); return;      // save
   }
   if (d.drag) return;                                             // a pan isn't a click
+  if (state.drawMode === "hover") return;                         // no-hold mode: plain clicks are handled on press
   const rect = stage.getBoundingClientRect();                     // stage position
   addPoint(e.clientX - rect.left, e.clientY - rect.top);          // treat as a click
 });
@@ -1065,8 +1070,9 @@ function renderOverlay() {                                        // draw scale,
     : mode === "scale"                                            // pick the message
     ? (isLine ? `<b>Set scale:</b> zoom in and click the two ends of the reference line (${scalePts.length}/2)`
               : `<b>Set scale:</b> click 3 points spread round the plate rim (${scalePts.length}/3)`)
-    : cur.length ? `Tracing ${$("orgSel").value}: ${cur.length} points — <b>Enter</b> to close`
+    : cur.length ? `Tracing ${$("orgSel").value}: ${cur.length} points — ${state.drawMode === "hover" ? "<b>click</b> or " : ""}<b>Enter</b> to close`
     : r.scale && r.scale.carried ? `Scale carried from last photo (amber). Drag its round handles if it's off.`
+    : state.drawMode === "hover" ? `<b>Click</b> on the colony edge, <b>move</b> round it without holding, <b>click</b> again to close. Scroll to zoom; hold <b>Space</b> and drag to pan; <b>Z</b> removes points; <b>Esc</b> cancels.`
     : state.drawMode === "free" ? `Drag round a colony edge to trace it (release to close; hold <b>Space</b> to pan). <b>Enter</b> = next photo.`
     : `Click round a colony edge to trace it. Drag corners to adjust. <b>Enter</b> = next photo.`;
 }
@@ -1278,14 +1284,11 @@ $("setSel").addEventListener("change", e => { e.target.blur(); switchSet(e.targe
 const sleep = ms => new Promise(r => setTimeout(r, ms));          // wait
 $("btnVideo").onclick = async () => {                             // record the plate's photos as a video
   if (idx < 0 || !disp) return;                                   // nothing loaded
-  if (typeof MediaRecorder === "undefined") { uiAlert("This browser can't record video."); return; } // unsupported
-  const mime = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"].find(m => MediaRecorder.isTypeSupported(m)); // best format available
-  if (!mime) { uiAlert("This browser can't record video."); return; } // unsupported
   const o = files[idx], key = o.meta.condition + "|" + o.meta.plate; // this plate
   const plate = allFiles.filter(f => f.meta.condition + "|" + f.meta.plate === key).map(f => ({ f, r:rec(f.path) })) // its photos
     .sort((a, b) => ((photoTime(a.r).d || 0) - (photoTime(b.r).d || 0)) || a.f.path.localeCompare(b.f.path)); // in time order
   const region = { x:-view.tx / view.s, y:-view.ty / view.s, w:stage.clientWidth / view.s, h:stage.clientHeight / view.s }; // what you're zoomed to
-  const vw = 1080, vh = Math.round(vw * region.h / region.w / 2) * 2, sx = vw / region.w; // even-sized frame, scale
+  const vw = 720, vh = Math.round(vw * region.h / region.w), sx = vw / region.w; // GIF frame size (720 px wide keeps files small), scale
   const outlines = $("stripOutlines").checked, frames = [];       // options and rendered frames
   for (let i = 0; i < plate.length; i++) {                        // render each frame once
     $("progress").textContent = `Preparing video… ${i + 1}/${plate.length}`; // progress
@@ -1298,21 +1301,74 @@ $("btnVideo").onclick = async () => {                             // record the 
     if (outlines) for (const sh of r.shapes) { c.beginPath(); sh.pts.forEach((p, j) => j ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.strokeStyle = orgColour(sh.org); c.lineWidth = 3 / (sx * (T ? T.k : 1)); c.stroke(); } // outlines
     c.restore();                                                  // frame coordinates
     const h = hoursOf(r), txt = `${o.meta.condition} · plate ${o.meta.plate} · ${Number.isFinite(h) ? h.toFixed(0) + " h" : r.meta.iso}`; // caption
-    c.font = "bold 30px -apple-system, Helvetica, sans-serif"; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(0, 0, c.measureText(txt).width + 32, 52); c.fillStyle = "#fff"; c.fillText(txt, 16, 37); // caption box
-    const ppm = ppmOf(r); if (ppm) { const pmm = ppm / (T ? T.k : 1) * sx, mm = 10 * pmm < vw * 0.4 ? 10 : 5; c.fillStyle = "#fff"; c.fillRect(24, vh - 40, mm * pmm, 8); c.strokeStyle = "#000"; c.lineWidth = 1; c.strokeRect(24, vh - 40, mm * pmm, 8); c.font = "bold 24px -apple-system, Helvetica, sans-serif"; c.lineWidth = 4; c.strokeText(`${mm} mm`, 24, vh - 50); c.fillText(`${mm} mm`, 24, vh - 50); } // scale bar
+    c.font = "bold 22px -apple-system, Helvetica, sans-serif"; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(0, 0, c.measureText(txt).width + 24, 38); c.fillStyle = "#fff"; c.fillText(txt, 12, 27); // caption box
+    const ppm = ppmOf(r); if (ppm) { const pmm = ppm / (T ? T.k : 1) * sx, mm = 10 * pmm < vw * 0.4 ? 10 : 5; c.fillStyle = "#fff"; c.fillRect(24, vh - 40, mm * pmm, 8); c.strokeStyle = "#000"; c.lineWidth = 1; c.strokeRect(24, vh - 40, mm * pmm, 8); c.font = "bold 18px -apple-system, Helvetica, sans-serif"; c.lineWidth = 4; c.strokeText(`${mm} mm`, 24, vh - 50); c.fillText(`${mm} mm`, 24, vh - 50); } // scale bar
     frames.push(fc);                                              // keep the small frame
   }
   if (!frames.length) { updatePanel(); return; }                  // nothing rendered
-  const out = document.createElement("canvas"); out.width = vw; out.height = vh; const oc = out.getContext("2d"); oc.drawImage(frames[0], 0, 0); // recording canvas
-  const rec2 = new MediaRecorder(out.captureStream(30), { mimeType:mime, videoBitsPerSecond:8e6 }), chunks = []; // recorder
-  rec2.ondataavailable = e => { if (e.data.size) chunks.push(e.data); }; const stopped = new Promise(res => rec2.onstop = res); // collect output
-  rec2.start(); const ms = 1000 / Math.max(0.2, +$("fps").value || 2); // start; time per frame
-  const hold = async (fr, dur) => { const t0 = performance.now(); while (performance.now() - t0 < dur) { oc.drawImage(fr, 0, 0); await sleep(50); } }; // redraw so the stream keeps sending frames
-  for (let i = 0; i < frames.length; i++) { $("progress").textContent = `Recording… ${i + 1}/${frames.length}`; await hold(frames[i], i === frames.length - 1 ? 2 * ms : ms); } // play (last frame held twice as long)
-  oc.drawImage(frames[frames.length - 1], 0, 0); await sleep(60); rec2.stop(); await stopped; updatePanel(); // final frame, stop
-  const ext = mime.includes("mp4") ? "mp4" : "webm";              // file type
-  download(`timelapse_${o.meta.condition.replace(/[^\w.-]+/g, "_")}_plate${o.meta.plate}.${ext}`, new Blob(chunks, { type:mime }), mime); // save it
+  $("progress").textContent = "Making GIF…"; await sleep(30);     // let the message show
+  const ms = 1000 / Math.max(0.2, +$("fps").value || 2);          // time per frame
+  const gif = encodeGif(frames, frames.map((_, i) => i === frames.length - 1 ? 2 * ms : ms)); // build the GIF (last frame held twice as long)
+  updatePanel();                                                  // restore the progress line
+  download(`timelapse_${o.meta.condition.replace(/[^\w.-]+/g, "_")}_plate${o.meta.plate}.gif`, new Blob([gif], { type:"image/gif" }), "image/gif"); // save it
 };
+
+// ---------- GIF encoder (no libraries): shared 256-colour palette by median cut, LZW compression ----------
+function gifPalette(datas) {                                      // choose 256 colours from samples of every frame
+  const pts = [];                                                 // sampled colours
+  for (const d of datas) { const step = Math.max(1, Math.floor(d.length / 4 / 40000)) * 4; for (let i = 0; i < d.length; i += step) pts.push([d[i], d[i + 1], d[i + 2]]); } // ~40k pixels per frame
+  const range = b => { let r = [255, 0, 255, 0, 255, 0]; for (const p of b) for (let c = 0; c < 3; c++) { if (p[c] < r[2 * c]) r[2 * c] = p[c]; if (p[c] > r[2 * c + 1]) r[2 * c + 1] = p[c]; } return r; }; // min/max per channel
+  const box = b => { const r = range(b), w = [r[1] - r[0], r[3] - r[2], r[5] - r[4]], c = w.indexOf(Math.max(...w)); return { b, c, score: w[c] * Math.sqrt(b.length) }; }; // widest channel and split priority
+  const boxes = [box(pts)];                                       // start with one box holding everything
+  while (boxes.length < 256) {                                    // split until 256 boxes
+    let k = -1; boxes.forEach((x, i) => { if (x.b.length > 1 && x.score > 0 && (k < 0 || x.score > boxes[k].score)) k = i; }); // most worth splitting
+    if (k < 0) break;                                             // nothing left to split
+    const { b, c } = boxes[k]; b.sort((u, v) => u[c] - v[c]);     // order along its widest channel
+    const m = b.length >> 1; boxes.splice(k, 1, box(b.slice(0, m)), box(b.slice(m))); // split at the median
+  }
+  const pal = boxes.map(x => [0, 1, 2].map(c => Math.round(x.b.reduce((a, p) => a + p[c], 0) / x.b.length))); // mean colour of each box
+  while (pal.length < 256) pal.push([0, 0, 0]);                   // pad to 256 entries
+  return pal;                                                     // 256 × [r, g, b]
+}
+function gifLzw(ix) {                                             // LZW-compress palette indices (8-bit minimum code size)
+  const out = [], CLEAR = 256, EOI = 257;                         // output bytes, special codes
+  let size = 9, next = 258, acc = 0, nb = 0, dict = new Map();    // code width, next free code, bit buffer
+  const emit = c => { acc |= c << nb; nb += size; while (nb >= 8) { out.push(acc & 255); acc >>>= 8; nb -= 8; } }; // write one code, least-significant bits first
+  emit(CLEAR); let pre = ix[0];                                   // start with a clear code
+  for (let i = 1; i < ix.length; i++) {                           // each pixel
+    const k = ix[i], key = pre * 256 + k, v = dict.get(key);      // current string + next pixel
+    if (v !== undefined) { pre = v; continue; }                   // known string: keep extending
+    emit(pre);                                                    // output the longest known string
+    if (next < 4096) { dict.set(key, next++); if (next > (1 << size) && size < 12) size++; } // learn the new string; widen codes when needed
+    else { emit(CLEAR); dict = new Map(); size = 9; next = 258; } // table full: start again
+    pre = k;                                                      // new string starts with this pixel
+  }
+  emit(pre); emit(EOI); if (nb > 0) out.push(acc & 255);          // last string, end code, flush bits
+  return out;                                                     // compressed bytes
+}
+function encodeGif(frames, delaysMs) {                            // frames = equal-sized canvases → GIF bytes
+  const w = frames[0].width, h = frames[0].height;                // size
+  const datas = frames.map(f => f.getContext("2d").getImageData(0, 0, w, h).data); // pixels of each frame
+  const pal = gifPalette(datas), cache = new Int16Array(1 << 18).fill(-1); // palette, colour → index cache (6 bits per channel)
+  const nearest = (r, g, b) => { let bi = 0, bd = 1e9; for (let i = 0; i < 256; i++) { const p = pal[i], d = (p[0] - r) ** 2 + (p[1] - g) ** 2 + (p[2] - b) ** 2; if (d < bd) { bd = d; bi = i; } } return bi; }; // closest palette colour
+  const bytes = [];                                               // the file
+  const str = t => { for (const ch of t) bytes.push(ch.charCodeAt(0)); }, u16 = v => bytes.push(v & 255, (v >> 8) & 255); // helpers
+  str("GIF89a"); u16(w); u16(h); bytes.push(0xF7, 0, 0);          // header, size, global 256-colour palette
+  for (const p of pal) bytes.push(p[0], p[1], p[2]);              // palette
+  bytes.push(0x21, 0xFF, 11); str("NETSCAPE2.0"); bytes.push(3, 1, 0, 0, 0); // loop forever
+  datas.forEach((d, f) => {                                       // each frame
+    const ix = new Uint8Array(w * h);                             // palette indices
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) { const key = ((d[i] >> 2) << 12) | ((d[i + 1] >> 2) << 6) | (d[i + 2] >> 2); let v = cache[key]; if (v < 0) v = cache[key] = nearest(d[i], d[i + 1], d[i + 2]); ix[j] = v; } // map pixels
+    const cs = Math.max(2, Math.round(delaysMs[f] / 10));          // delay in hundredths of a second
+    bytes.push(0x21, 0xF9, 4, 0, cs & 255, cs >> 8, 0, 0);         // frame delay
+    bytes.push(0x2C); u16(0); u16(0); u16(w); u16(h); bytes.push(0); // image position and size
+    bytes.push(8); const lz = gifLzw(ix);                         // minimum code size, compressed data
+    for (let i = 0; i < lz.length; i += 255) { const n = Math.min(255, lz.length - i); bytes.push(n); for (let k = 0; k < n; k++) bytes.push(lz[i + k]); } // in blocks of up to 255 bytes
+    bytes.push(0);                                                // end of frame data
+  });
+  bytes.push(0x3B);                                               // end of file
+  return new Uint8Array(bytes);                                   // done
+}
 
 // ---------- Tabs ----------
 function switchTab(t) {                                           // show one of the three views
@@ -1508,7 +1564,7 @@ document.addEventListener("keydown", e => {                       // keyboard sh
   if (["TEXTAREA", "INPUT", "SELECT"].includes(document.activeElement.tagName)) return; // not while typing
   if (idx < 0) return;                                            // nothing loaded
   const k = e.key.toLowerCase(), r = rec(files[idx].path);        // key pressed, current record
-  if (k === "enter") { if (!closeShape() && !cur.length && mode === "trace") go(1); }    // close outline, or next photo
+  if (k === "enter") { if (!closeShape(state.drawMode === "click" ? "click" : "free") && !cur.length && mode === "trace") go(1); }    // close outline, or next photo
   else if (k === "z" || k === "backspace") {                      // undo
     e.preventDefault();                                           // stop the browser going back
     if (mode === "scale") scalePts.pop();                         // last scale point
@@ -1528,7 +1584,7 @@ document.addEventListener("keydown", e => {                       // keyboard sh
   else if (k === "m") { r.merged = !r.merged; touch(r); save(); updatePanel(); refreshViews(); } // toggle merged
   else if (k === "q") { r.quality = ((r.quality || 0) + 1) % 4; touch(r); save(); updatePanel(); } // cycle edge clarity (0 = not rated)
   else if (k === "h") { state.overlay = { full:"line", line:"off", off:"full" }[state.overlay]; $("ovSel").value = state.overlay; save(); renderOverlay(); } // cycle overlay
-  else if (k === "t") { state.drawMode = state.drawMode === "free" ? "click" : "free"; $("drawSel").value = state.drawMode; cur = []; save(); renderOverlay(); } // tracing method
+  else if (k === "t") { state.drawMode = { click:"free", free:"hover", hover:"click" }[state.drawMode] || "click"; $("drawSel").value = state.drawMode; cur = []; save(); renderOverlay(); } // tracing method
   else if (k === " ") { e.preventDefault(); spaceHeld = true; }   // hold to pan in freehand mode
   else if (k === "b") { state.blind = !state.blind; $("blindChk").checked = state.blind; save(); updatePanel(); } // toggle blind mode
   else if (k === "g") { state.showGhost = !state.showGhost; $("ghostChk").checked = state.showGhost; save(); renderOverlay(); } // previous trace on/off
