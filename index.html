@@ -139,7 +139,7 @@ tbody tr:hover { background:#232832; }
     <label><input type="checkbox" id="blindChk"> Blind mode: hide plate, condition and date <kbd>B</kbd></label>
     <textarea id="note" placeholder="Note for this photo (optional)"></textarea>
     <h3>Figure</h3>
-    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse GIF</button> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
+    <div><button id="btnStrip">Time-lapse strip</button> <button id="btnVideo">Time-lapse GIF</button> <button id="btnCondGif" title="All plates of this condition side by side, one frame per day">Condition GIF</button> <label>framing <select id="lapseFrame"><option value="auto">auto (centred on colonies)</option><option value="view">current zoom</option></select></label> <label><input type="number" id="fps" value="2" min="0.2" step="0.5" style="width:56px"> frames/s</label> <label><input type="checkbox" id="stripOutlines" checked> outlines</label></div>
     <div class="muted">Uses the area you're zoomed to. Turn on alignment first for a steady plate.</div>
     <h3>Housekeeping</h3>
     <div><button id="clearScales">Clear all scales</button> <button id="startFresh">Start fresh…</button></div>
@@ -211,7 +211,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.14";                                            // tool version, written into every export
+const VERSION = "1.15";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -1243,7 +1243,7 @@ $("btnStrip").onclick = async () => {                             // build a tim
     c.fillStyle = "#111"; c.font = "15px -apple-system, Helvetica, sans-serif";
     c.fillText(Number.isFinite(h) ? `${h.toFixed(0)} h` : (r.meta.iso || f.f.name), x0, y0 + th + 18); // time under each tile
     const ppm = ppmOf(r); if (i === 0 && ppm) {                   // scale bar on the first tile
-      const pxPerMmTile = ppm / (T ? T.k : 1) * sx;               // mm → tile pixels
+      const pxPerMmTile = ppm * (T ? T.k : 1) * sx;               // mm → tile pixels (aligned pixels = k × photo pixels; v1.15 fix: was ÷ k)
       const mm = 10 * pxPerMmTile < tw * 0.4 ? 10 : 5, len = mm * pxPerMmTile; // 10 mm if it fits, else 5 mm
       c.fillStyle = "#ffffff"; c.fillRect(x0 + 10, y0 + th - 22, len, 6); c.strokeStyle = "#000"; c.lineWidth = 1; c.strokeRect(x0 + 10, y0 + th - 22, len, 6); // bar
       c.font = "bold 13px -apple-system, Helvetica, sans-serif"; c.lineWidth = 3; c.strokeStyle = "#000"; c.strokeText(`${mm} mm`, x0 + 10, y0 + th - 28); c.fillStyle = "#ffffff"; c.fillText(`${mm} mm`, x0 + 10, y0 + th - 28); // label with a dark outline
@@ -1282,35 +1282,109 @@ $("setSel").addEventListener("change", e => { e.target.blur(); switchSet(e.targe
 
 // ---------- Time-lapse video ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));          // wait
-$("btnVideo").onclick = async () => {                             // record the plate's photos as a video
-  if (idx < 0 || !disp) return;                                   // nothing loaded
-  const o = files[idx], key = o.meta.condition + "|" + o.meta.plate; // this plate
-  const plate = allFiles.filter(f => f.meta.condition + "|" + f.meta.plate === key).map(f => ({ f, r:rec(f.path) })) // its photos
-    .sort((a, b) => ((photoTime(a.r).d || 0) - (photoTime(b.r).d || 0)) || a.f.path.localeCompare(b.f.path)); // in time order
-  const region = { x:-view.tx / view.s, y:-view.ty / view.s, w:stage.clientWidth / view.s, h:stage.clientHeight / view.s }; // what you're zoomed to
-  const vw = 720, vh = Math.round(vw * region.h / region.w), sx = vw / region.w; // GIF frame size (720 px wide keeps files small), scale
-  const outlines = $("stripOutlines").checked, frames = [];       // options and rendered frames
-  for (let i = 0; i < plate.length; i++) {                        // render each frame once
-    $("progress").textContent = `Preparing video… ${i + 1}/${plate.length}`; // progress
-    const { f, r } = plate[i], T = state.align ? transformFor(r) : null; // photo and alignment
-    let img; try { img = await loadFull(f.f); } catch (e) { continue; } // load it
-    const fc = document.createElement("canvas"); fc.width = vw; fc.height = vh; const c = fc.getContext("2d"); // frame canvas
-    c.fillStyle = "#000"; c.fillRect(0, 0, vw, vh); c.save(); c.scale(sx, sx); c.translate(-region.x, -region.y); // region → frame
-    if (T) { c.translate(T.R.x, T.R.y); c.rotate(T.theta); c.scale(T.k, T.k); c.translate(-T.A.x, -T.A.y); } // align to reference
-    c.drawImage(img, 0, 0);                                       // the photo
-    if (outlines) for (const sh of r.shapes) { c.beginPath(); sh.pts.forEach((p, j) => j ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.strokeStyle = orgColour(sh.org); c.lineWidth = 3 / (sx * (T ? T.k : 1)); c.stroke(); } // outlines
-    c.restore();                                                  // frame coordinates
-    const h = hoursOf(r), txt = `${o.meta.condition} · plate ${o.meta.plate} · ${Number.isFinite(h) ? h.toFixed(0) + " h" : r.meta.iso}`; // caption
-    c.font = "bold 22px -apple-system, Helvetica, sans-serif"; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(0, 0, c.measureText(txt).width + 24, 38); c.fillStyle = "#fff"; c.fillText(txt, 12, 27); // caption box
-    const ppm = ppmOf(r); if (ppm) { const pmm = ppm / (T ? T.k : 1) * sx, mm = 10 * pmm < vw * 0.4 ? 10 : 5; c.fillStyle = "#fff"; c.fillRect(24, vh - 40, mm * pmm, 8); c.strokeStyle = "#000"; c.lineWidth = 1; c.strokeRect(24, vh - 40, mm * pmm, 8); c.font = "bold 18px -apple-system, Helvetica, sans-serif"; c.lineWidth = 4; c.strokeText(`${mm} mm`, 24, vh - 50); c.fillText(`${mm} mm`, 24, vh - 50); } // scale bar
-    frames.push(fc);                                              // keep the small frame
+// ---------- Time-lapse GIFs: one plate, or every plate of a condition side by side ----------
+function lapseList(cond, plate) {                                 // one photo per day for a plate, in time order
+  const all = allFiles.filter(f => f.meta.condition === cond && f.meta.plate === plate && !["top", "under"].includes(shotClass(f.meta.shot))) // time-series shots only (no _top, no undersides)
+    .map(f => ({ f, r:rec(f.path) }));                            // with their records
+  const byDay = {};                                               // date → chosen photo
+  for (const x of all) { const d = x.f.meta.iso || x.f.path, cur0 = byDay[d]; if (!cur0 || (x.f.meta.shot === "" && cur0.f.meta.shot !== "") || (x.f.meta.shot === cur0.f.meta.shot && x.f.path < cur0.f.path)) byDay[d] = x; } // prefer the standard shot, else the first framing
+  return Object.values(byDay).sort((a, b) => ((photoTime(a.r).d || 0) - (photoTime(b.r).d || 0)) || a.f.path.localeCompare(b.f.path)); // time order
+}
+function lapseRegion(list) {                                      // square region (in aligned/view space) centred on the plate's colonies
+  const pts = []; let ppm = 0;                                    // points to enclose; pixels per mm in view space
+  for (const { r } of list) {                                     // every day
+    const T = state.align ? transformFor(r) : null, k = T ? T.k : 1; // its alignment
+    for (const sh of r.shapes || []) for (const q of sh.pts) pts.push(mapWith(T, q)); // every traced outline point, as drawn
+    if (!ppm && ppmOf(r)) ppm = ppmOf(r) * k;                     // scale in view space (aligned pixels = k × photo pixels)
   }
-  if (!frames.length) { updatePanel(); return; }                  // nothing rendered
+  if (!pts.length) for (const { r } of list) { const sc = r.scale, T = state.align ? transformFor(r) : null; if (sc && sc.type === "rim") { const c = mapWith(T, { x:sc.cx, y:sc.cy }), rr = sc.r * (T ? T.k : 1); pts.push({ x:c.x - rr, y:c.y - rr }, { x:c.x + rr, y:c.y + rr }); break; } } // no outlines: the plate rim, if set
+  if (!pts.length) { const { r } = list[list.length - 1], T = state.align ? transformFor(r) : null, w = r.w || natW, h = r.h || natH; for (const q of [{ x:0, y:0 }, { x:w, y:0 }, { x:w, y:h }, { x:0, y:h }]) pts.push(mapWith(T, q)); } // nothing else: the whole photo
+  const x0 = Math.min(...pts.map(q => q.x)), x1 = Math.max(...pts.map(q => q.x)), y0 = Math.min(...pts.map(q => q.y)), y1 = Math.max(...pts.map(q => q.y)); // bounding box
+  const side = Math.max(x1 - x0, y1 - y0) * 1.25;                 // square with a 12.5% margin each side
+  return { cx:(x0 + x1) / 2, cy:(y0 + y1) / 2, side, ppm };       // centre, size, scale
+}
+function viewRegion() { return { cx:(-view.tx + stage.clientWidth / 2) / view.s, cy:(-view.ty + stage.clientHeight / 2) / view.s, w:stage.clientWidth / view.s, h:stage.clientHeight / view.s }; } // what's on screen now
+function drawTile(c, img, r, reg, x, y, w, h, outlines) {         // draw one photo's region into a w×h box at (x, y)
+  const T = state.align ? transformFor(r) : null, sx = w / reg.w; // alignment, zoom
+  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();          // keep inside the box
+  c.fillStyle = "#000"; c.fillRect(x, y, w, h);                   // black background
+  c.translate(x + w / 2, y + h / 2); c.scale(sx, sx); c.translate(-reg.cx, -reg.cy); // region centre → box centre
+  if (T) { c.translate(T.R.x, T.R.y); c.rotate(T.theta); c.scale(T.k, T.k); c.translate(-T.A.x, -T.A.y); } // align to the plate's reference photo
+  c.drawImage(img, 0, 0);                                         // the photo
+  if (outlines) for (const sh of r.shapes) { c.beginPath(); sh.pts.forEach((q, j) => j ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y)); c.closePath(); c.strokeStyle = orgColour(sh.org); c.lineWidth = 2.5 / (sx * (T ? T.k : 1)); c.stroke(); } // outlines, constant on-screen width
+  c.restore();                                                    // undo clip and transform
+}
+function scaleBar(c, pxPerMm, x, y, maxW) {                       // white scale bar with label, left end at (x, y)
+  if (!(pxPerMm > 0)) return;                                     // no scale known
+  const mm = [50, 20, 10, 5, 2, 1, 0.5].find(v => v * pxPerMm <= maxW) || 0.5, L = mm * pxPerMm; // a round length that fits
+  c.fillStyle = "#fff"; c.strokeStyle = "#000"; c.lineWidth = 1; c.fillRect(x, y, L, 6); c.strokeRect(x, y, L, 6); // bar
+  c.font = "bold 15px -apple-system, Helvetica, sans-serif"; c.lineWidth = 3; c.strokeText(`${mm} mm`, x, y - 6); c.fillText(`${mm} mm`, x, y - 6); // label
+}
+function capLabel(c, txt, x, y, size = 18) {                         // caption on a dark band
+  c.font = `bold ${size}px -apple-system, Helvetica, sans-serif`; const w = c.measureText(txt).width; // measure
+  c.fillStyle = "rgba(0,0,0,.65)"; c.fillRect(x, y, w + 16, size + 12); c.fillStyle = "#fff"; c.fillText(txt, x + 8, y + size + 3); // band and text
+}
+function dayText(r, iso, d0) {                                    // "D3 · 72 h" style time label
+  const h = r ? hoursOf(r) : NaN, d = iso && d0 ? Math.round((new Date(iso) - new Date(d0)) / 864e5) : NaN; // hours and day number
+  return [Number.isFinite(d) ? `D${d}` : iso, Number.isFinite(h) ? `${h.toFixed(0)} h` : ""].filter(Boolean).join(" · "); // join what's known
+}
+async function saveGif(frames, name) {                            // encode and download
   $("progress").textContent = "Making GIF…"; await sleep(30);     // let the message show
   const ms = 1000 / Math.max(0.2, +$("fps").value || 2);          // time per frame
-  const gif = encodeGif(frames, frames.map((_, i) => i === frames.length - 1 ? 2 * ms : ms)); // build the GIF (last frame held twice as long)
-  updatePanel();                                                  // restore the progress line
-  download(`timelapse_${o.meta.condition.replace(/[^\w.-]+/g, "_")}_plate${o.meta.plate}.gif`, new Blob([gif], { type:"image/gif" }), "image/gif"); // save it
+  const gif = encodeGif(frames, frames.map((_, i) => i === frames.length - 1 ? 2 * ms : ms)); // last frame held twice as long
+  updatePanel(); download(name.replace(/[^\w.+-]+/g, "_"), new Blob([gif], { type:"image/gif" }), "image/gif"); // save it
+}
+$("btnVideo").onclick = async () => {                             // one plate over time
+  if (idx < 0 || !disp) return;                                   // nothing loaded
+  const o = files[idx], list = lapseList(o.meta.condition, o.meta.plate); // this plate, one photo per day
+  const auto = $("lapseFrame").value === "auto", vr = viewRegion(); // framing choice
+  const ar = auto ? lapseRegion(list) : null, reg = auto ? { cx:ar.cx, cy:ar.cy, w:ar.side, h:ar.side } : vr; // region to show
+  const vw = 720, vh = Math.round(vw * reg.h / reg.w), outlines = $("stripOutlines").checked, frames = []; // frame size, options
+  const d0 = list.length ? list[0].f.meta.iso : "";               // first day
+  for (let i = 0; i < list.length; i++) {                         // each day
+    $("progress").textContent = `Preparing GIF… ${i + 1}/${list.length}`; // progress
+    const { f, r } = list[i]; let img; try { img = await loadFull(f.f); } catch (e) { continue; } // load the photo
+    const fc = document.createElement("canvas"); fc.width = vw; fc.height = vh; const c = fc.getContext("2d"); // frame
+    drawTile(c, img, r, reg, 0, 0, vw, vh, outlines);             // the plate
+    capLabel(c, `${o.meta.condition} · plate ${o.meta.plate} · ${dayText(r, f.meta.iso, d0)}`, 0, 0); // caption
+    const T = state.align ? transformFor(r) : null; scaleBar(c, ppmOf(r) * (T ? T.k : 1) * vw / reg.w, 20, vh - 24, vw * 0.35); // scale bar (view-space px per mm × zoom)
+    frames.push(fc);                                              // keep it
+  }
+  if (frames.length) await saveGif(frames, `timelapse_${o.meta.condition}_plate${o.meta.plate}.gif`); else updatePanel(); // save
+};
+$("btnCondGif").onclick = async () => {                           // every plate of the condition, side by side, one frame per day
+  if (idx < 0 || !disp) return;                                   // nothing loaded
+  const cond = files[idx].meta.condition, outlines = $("stripOutlines").checked; // this condition, options
+  const plates = [...new Set(allFiles.filter(f => f.meta.condition === cond).map(f => f.meta.plate))].sort((a, b) => a.localeCompare(b, undefined, { numeric:true })); // its plates
+  const lists = plates.map(p => lapseList(cond, p)).filter(l => l.length); // one photo per day for each
+  if (!lists.length) return;                                      // nothing to show
+  const auto = $("lapseFrame").value === "auto", vr = viewRegion(); // framing choice
+  const regs = lists.map(l => auto ? lapseRegion(l) : { cx:vr.cx, cy:vr.cy, side:Math.max(vr.w, vr.h), ppm:0 }); // each plate's region
+  if (auto && regs.every(g => g.ppm > 0)) { const mm = Math.max(...regs.map(g => g.side / g.ppm)); regs.forEach(g => g.side = mm * g.ppm); } // same real width (mm) for every tile, so sizes compare and one scale bar fits all
+  const dates = [...new Set(lists.flat().map(x => x.f.meta.iso))].sort(); // every day photographed
+  const n = lists.length, cols = n <= 4 ? n : Math.ceil(Math.sqrt(n * 1.5)), rows = Math.ceil(n / cols); // grid, wider than tall
+  const tile = Math.max(160, Math.min(320, Math.floor(1280 / cols))), pad = 4, head = 44; // tile size, gaps, title band
+  const W = cols * tile + (cols + 1) * pad, H = head + rows * tile + (rows + 1) * pad; // frame size
+  const imgs = new Map(), frames = [];                            // loaded photos, rendered frames
+  for (let di = 0; di < dates.length; di++) {                     // each day
+    $("progress").textContent = `Preparing condition GIF… day ${di + 1}/${dates.length}`; // progress
+    const fc = document.createElement("canvas"); fc.width = W; fc.height = H; const c = fc.getContext("2d"); // frame
+    c.fillStyle = "#111"; c.fillRect(0, 0, W, H);                 // background
+    let anyR = null;                                              // a record from this day, for the title
+    for (let k = 0; k < n; k++) {                                 // each plate
+      const x = pad + (k % cols) * (tile + pad), y = head + pad + Math.floor(k / cols) * (tile + pad); // tile position
+      const it = lists[k].find(e => e.f.meta.iso === dates[di]);  // its photo this day
+      const plate = lists[k][0].f.meta.plate;                     // plate name
+      if (!it) { c.fillStyle = "#222"; c.fillRect(x, y, tile, tile); c.fillStyle = "#888"; c.font = "15px -apple-system, Helvetica, sans-serif"; c.fillText("no photo this day", x + 12, y + tile / 2); capLabel(c, plate, x, y, 14); continue; } // gap in the series
+      let img; try { img = await loadFull(it.f.f); } catch (e) { continue; } // load (one at a time keeps memory low)
+      const g = regs[k]; drawTile(c, img, it.r, { cx:g.cx, cy:g.cy, w:g.side, h:g.side }, x, y, tile, tile, outlines); // the plate
+      capLabel(c, plate, x, y, 14); anyR = anyR || it.r;             // plate label
+    }
+    capLabel(c, `${cond} · ${dayText(anyR, dates[di], dates[0])} · n = ${n}`, pad, 4, 20); // title
+    if (auto && regs[0].ppm > 0) scaleBar(c, tile / (regs[0].side / regs[0].ppm), W - 120, 30, 110); // one shared scale bar (every tile has the same mm width)
+    frames.push(fc);                                              // keep it
+  }
+  await saveGif(frames, `timelapse_${cond}_all_plates.gif`);      // save
 };
 
 // ---------- GIF encoder (no libraries): shared 256-colour palette by median cut, LZW compression ----------
