@@ -213,7 +213,7 @@ tbody tr:hover { background:#232832; }
 "use strict";                                                     // catch silly mistakes early
 
 // ---------- Settings ----------
-const VERSION = "1.17";                                            // tool version, written into every export
+const VERSION = "1.18";                                            // tool version, written into every export
 const YEAR = 2026;                                                // year the photos were taken (filenames only say day + month)
 const SET_KEY = "colonyTracer.set";                               // remembers which tracing set is open
 let traceSet = (() => { try { return localStorage.getItem(SET_KEY) === "repeat" ? "repeat" : "main"; } catch (e) { return "main"; } })(); // main or repeat
@@ -944,14 +944,21 @@ function buildRows() {                                            // every trace
       merged: !!r.merged, quality: r.quality || 0,                 // merge flag and edge clarity
       afterMerge: mt[key] !== undefined && !!pt.d && pt.d.getTime() >= mt[key], // on or after the first merged photo of this plate
     };
-    if (!r.shapes.length) { if (r.nm || r.fog || r.note || r.scale || (r.marks && r.marks.length)) rows.push({ ...base, aligned: transformFor(r) ? "yes" : "", org:"", i:"", n:"", m:{}, nCol:0, tot:{}, traced:"", edited:"", label:"" }); continue; } // flagged but untraced
+    if (!r.shapes.length) { if (r.nm || r.fog || r.note || r.scale || (r.marks && r.marks.length)) rows.push({ ...base, plugX:NaN, plugY:NaN, oppPlugX:NaN, oppPlugY:NaN, oppPlugOrg:"", imgW:r.w||NaN, imgH:r.h||NaN, aligned: transformFor(r) ? "yes" : "", org:"", i:"", n:"", m:{}, nCol:0, tot:{}, traced:"", edited:"", label:"" }); continue; } // flagged but untraced
     const ms = r.shapes.map(s => ({ ...measure(s.pts, ppm), ...radii(s, r, ppm) })); // measurements of every outline
     const T = transformFor(r);                                    // alignment info for the CSV
     r.shapes.forEach((s, si) => {                                 // one row per colony
       const same = ms.filter((_, j) => r.shapes[j].org === s.org); // colonies of the same organism on this photo
       const tot = { area: combine(same, "area"), eqD: combine(same, "eqD") }; // plate totals
       const i = orgIndex(r.shapes, si);                           // colony number within organism
-      rows.push({ ...base, aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, method:s.method || "click", secs:s.secs, contrast:s.contrast, zoom:s.zoom, spacing:s.spacing, density: ms[si].perim > 0 ? s.pts.length / ms[si].perim : NaN, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
+      const mk = r.marks || [];                                   // landmarks placed on this photo
+      const pOwn = mk.find(m => m.type === "plug" && m.org === s.org); // this colony's own plug, if marked
+      const pOpp = mk.filter(m => m.type === "plug" && m.org !== s.org) // plugs belonging to any other organism
+        .sort((a, b) => orgNames().indexOf(a.org) - orgNames().indexOf(b.org))[0]; // the first in organism order
+      rows.push({ ...base, plugX: pOwn ? pOwn.x : NaN, plugY: pOwn ? pOwn.y : NaN, // own plug centre, image pixels
+        oppPlugX: pOpp ? pOpp.x : NaN, oppPlugY: pOpp ? pOpp.y : NaN,  // opponent plug centre, image pixels
+        oppPlugOrg: pOpp ? pOpp.org : "", imgW: r.w || NaN, imgH: r.h || NaN, // opponent name and photo dimensions
+        aligned: T ? (T.isRef ? "reference" : T.pair.join(" + ")) : "", org:s.org, i, n:s.pts.length, method:s.method || "click", secs:s.secs, contrast:s.contrast, zoom:s.zoom, spacing:s.spacing, density: ms[si].perim > 0 ? s.pts.length / ms[si].perim : NaN, m:ms[si], nCol:same.length, tot, traced:s.traced || "", edited:s.edited || "", label:label(path, s.org, i) }); // the row
     });
   }
   addPirg(rows);                                                  // standard inhibition vs control plates
@@ -1760,9 +1767,9 @@ const today = () => new Date().toISOString().slice(0, 10);         // date stamp
 const csvCell = v => { const s = v === undefined || v === null || (typeof v === "number" && !Number.isFinite(v)) ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }; // quote where needed
 $("btnCSV").onclick = () => {                                     // build the results spreadsheet
   const n = (v, d = 4) => Number.isFinite(v) ? v.toFixed(d) : ""; // number formatting
-  const head = ["label","path","experiment","shot","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","points_per_mm_perimeter","trace_method","trace_seconds","contrast_level","zoom_screen_px_per_mm","freehand_spacing_mm","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","cut_off","marked_merged","after_merge","edge_clarity","traced_at","edited_at","note","trace_set","tool_version"]; // column names
+  const head = ["label","path","experiment","shot","condition","plate","date","days_since_first_photo","photo_time_utc","time_source","inoculated_at","hours_after_inoculation","organism","colony_no","n_colonies_same_organism","plate_total_area_mm2","plate_total_equiv_diameter_mm","n_points","points_per_mm_perimeter","trace_method","trace_seconds","contrast_level","zoom_screen_px_per_mm","freehand_spacing_mm","area_mm2","perimeter_mm","equiv_diameter_mm","max_feret_mm","min_feret_mm","feret_ratio","circularity","solidity","opponent","radius_towards_opponent_mm","radius_away_from_opponent_mm","inhibition_towards_vs_away_pct","plug_spacing_mm","plug_x_px","plug_y_px","opponent_plug_x_px","opponent_plug_y_px","opponent_plug_organism","image_width_px","image_height_px","control_condition","control_radius_mm","control_n_plates","pirg_pct","aligned_by","scale_type","scale_px","scale_known_mm","px_per_mm","scale_carried","foggy","not_measurable","cut_off","marked_merged","after_merge","edge_clarity","traced_at","edited_at","note","trace_set","tool_version"]; // column names
   const rows = [head].concat(buildRows().map(r => [r.label, r.path, r.exp, r.shot, r.condition, r.plate, r.date, r.day, r.photoTime, r.timeSource, r.inoculated, n(r.hours, 2), r.org, r.i, r.nCol || "",
-    n(r.tot.area), n(r.tot.eqD), r.n, n(r.density, 3), r.org ? r.method : "", r.secs ?? "", r.contrast ?? "", r.zoom ?? "", r.spacing ?? "", n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
+    n(r.tot.area), n(r.tot.eqD), r.n, n(r.density, 3), r.org ? r.method : "", r.secs ?? "", r.contrast ?? "", r.zoom ?? "", r.spacing ?? "", n(r.m.area), n(r.m.perim), n(r.m.eqD), n(r.m.maxF), n(r.m.minF), n(r.m.feretRatio), n(r.m.circ), n(r.m.solidity), r.m.opp || "", n(r.m.rTow), n(r.m.rAway), n(r.m.inhib, 2), n(r.m.spacing), n(r.plugX, 1), n(r.plugY, 1), n(r.oppPlugX, 1), n(r.oppPlugY, 1), r.oppPlugOrg || "", r.imgW || "", r.imgH || "", r.ctrlCond || "", n(r.m.rCtrl), r.m.ctrlN || "", n(r.m.pirg, 2), r.aligned || "",
     r.scaleType, n(r.scalePx, 2), r.scaleMM, n(r.ppm), r.carried ? "yes" : "", r.fog ? "yes" : "", r.nm ? "yes" : "", r.clip ? "yes" : "", r.merged ? "yes" : "", r.afterMerge ? "yes" : "", r.quality || "", r.traced, r.edited, r.note, traceSet, VERSION])); // one row per colony
   download(`colony_measurements${traceSet === "repeat" ? "_REPEAT" : ""}_${today()}.csv`, rows.map(r => r.map(csvCell).join(",")).join("\n"), "text/csv"); // save it
 };
