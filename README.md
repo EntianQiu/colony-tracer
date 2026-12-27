@@ -29,4 +29,4 @@ Progress is saved in the browser for that file, so keep using the same copy.
 
 ## Earlier versions
 
-Each saved version is a tagged commit: `v1.1` to `v1.18` for `index.html` (v1.3 and v1.4 were not kept), and `G1.0` and `G1.1` for `generic.html`. Commit dates are the dates the files were last saved.
+Each saved version is its own commit, named in the commit history: v1.1 to v1.18 for `index.html` (v1.3 and v1.4 were not kept), and G1.0 and G1.1 for `generic.html`. Commit dates are the dates the files were last saved.
